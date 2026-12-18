@@ -252,6 +252,9 @@ function getMonsterTypeFromSymbol(symbol) {
         case 'Z': return 'zombie';
         case 'V': return 'vampire';
         case 'R': return 'revenant';
+        case 'M': return 'skeleton';
+        case 'N': return 'vampire';
+        case 'Q': return 'revenant';
         default: return 'slime'; // デフォルト
     }
 }
@@ -278,7 +281,7 @@ function updateBattleTactics() {
         : '次の敵行動：通常攻撃';
     const statuses = Object.entries(tactics.statuses).filter(([, turns]) => turns > 0)
         .map(([status, turns]) => `${statusNames[status]}：残り${turns}ターン`);
-    if (tactics.riposte) statuses.push('反撃準備：次の命中攻撃+5');
+    if (tactics.riposte) statuses.push(`反撃準備：次の命中攻撃+${riposteBonus()}`);
     effectsEl.textContent = statuses.length ? statuses.join(' ／ ') : '状態異常なし';
 }
 
@@ -317,6 +320,11 @@ function renderKnownTile(cell, tile) {
             cell.classList.add('wall');
             cell.textContent = '#';
             break;
+        case 'wall:crack':
+            cell.classList.add('wall','secret-clue');
+            cell.textContent='≋';
+            cell.title='ひび割れた壁：隣で調べる[P]';
+            break;
         case 'stairs':
             cell.classList.add('stairs');
             cell.textContent = '>';
@@ -331,7 +339,10 @@ function renderKnownTile(cell, tile) {
             cell.textContent = 'C';
             break;
         default:
-            if (tile.startsWith('item:')) {
+            if(tile.startsWith('event:')) {
+                const def=floorEventDefs[tile.slice(6)];
+                cell.classList.add('floor-event'); cell.textContent=def.symbol; cell.title=def.name+'：'+def.description;
+            } else if (tile.startsWith('item:')) {
                 cell.classList.add('item');
                 cell.textContent = tile.slice(5);
             } else {
@@ -356,6 +367,7 @@ function renderGrid() {
                     const monster = gameState.monsters.find(m => m.x === x && m.y === y);
                     cell.classList.add('monster');
                     cell.textContent = monster ? monster.symbol : 'M';
+                    if(monster && isMidBoss(monster)) {cell.classList.add('mid-boss');cell.title='中ボス：'+monster.name;}
                     if (monster && !monster.isBoss && monster.aiState !== 'wander') {
                         cell.classList.add('alerted');
                         cell.title = monster.aiState === 'chase' ? '追跡中' : '捜索中';

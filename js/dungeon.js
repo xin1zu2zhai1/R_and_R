@@ -30,6 +30,8 @@ function resetDungeonGrid() {
     gameState.rooms = [];
     gameState.roomConnections = [];
     gameState.traps = [];
+    gameState.secretRoom = null;
+    gameState.floorEvent = null;
 }
 
 // 内周13マスに幅2〜3、間隔1以上の4区画を配置する。
@@ -196,6 +198,7 @@ function buildDungeonLayout(start, end, simple = false) {
     gameState.stairs = { ...end };
     gameState.grid[start.y][start.x] = 'player';
     gameState.grid[end.y][end.x] = gameState.currentFloor === gameState.maxFloor ? 'crown' : 'stairs';
+    placeSecretRoom();
     placeMonsters();
     placeItems();
 }
@@ -208,7 +211,7 @@ function generateGrid(start, end) {
 // 通常敵の階層補正を緩やかにし、ボスは専用ステータスを使う。
 function createMonster(typeIndex, x, y, isBoss = false) {
     const monsterType = monsterTypes[typeIndex];
-    const depth = gameState.currentFloor - 1;
+    const depth = isBoss || isMidBoss({type:typeIndex}) ? 0 : gameState.currentFloor - 1;
     const hp = isBoss ? monsterType.baseHp : Math.floor(monsterType.baseHp * (1 + depth * 0.17));
     return {
         x, y, type: typeIndex, name: monsterType.name,
@@ -273,6 +276,22 @@ function placeMonsters() {
     const cells = reachableEmptyCells().filter(c =>
         Math.max(Math.abs(c.x - gameState.player.x), Math.abs(c.y - gameState.player.y)) >= 3
     );
+    const midType = midBossFloors[gameState.currentFloor];
+    if (midType) {
+        // Optional encounter: if the monster tile is excluded, every other tile
+        // remains connected, so the mid-boss is never a mandatory bottleneck.
+        const candidate = cells.find(q => {
+            gameState.grid[q.y][q.x]='wall';
+            const connected=validatePath();
+            gameState.grid[q.y][q.x]='empty';
+            return connected;
+        });
+        if(candidate) {
+            cells.splice(cells.indexOf(candidate),1);
+            gameState.monsters.push(createMonster(midType,candidate.x,candidate.y));
+            gameState.grid[candidate.y][candidate.x]='monster';
+        }
+    }
     while (gameState.monsters.length < monsterCount && cells.length) {
         const index = Math.floor(Math.random() * cells.length);
         const { x, y } = cells.splice(index, 1)[0];
@@ -284,7 +303,7 @@ function placeMonsters() {
 
 // 入口から王冠・階段を通らずに到達できる空きマスを列挙する。
 // 通常敵は撃破可能だが、ボスの向こうには回復・装備を保証しない。
-function reachableEmptyCells() {
+function reachableEmptyCells(includeItems = false) {
     const { grid, gridSize, player, monsters } = gameState;
     const boss = monsters.find(m => m.isBoss);
     const queue = [{ x: player.x, y: player.y }];
@@ -298,7 +317,7 @@ function reachableEmptyCells() {
             const nx = x + dx, ny = y + dy, key = `${nx},${ny}`;
             if (nx <= 0 || ny <= 0 || nx >= gridSize - 1 || ny >= gridSize - 1 ||
                 visited.has(key) || (boss && boss.x === nx && boss.y === ny)) continue;
-            if (grid[ny][nx] !== 'empty' && grid[ny][nx] !== 'monster') continue;
+            if (grid[ny][nx] !== 'empty' && grid[ny][nx] !== 'monster' && !(includeItems && grid[ny][nx]==='item')) continue;
             visited.add(key);
             queue.push({ x: nx, y: ny });
         }
@@ -313,7 +332,7 @@ function placeItems() {
     const cells = reachableEmptyCells();
 
     // 候補を使うたびに除外し、他のアイテムとの重複を防止する。
-    function placeItem(typeIndex, nearEntrance = false) {
+    function placeItem(definition, nearEntrance = false) {
         if (!cells.length) return false;
         const near = nearEntrance ? cells.filter(c =>
             Math.max(Math.abs(c.x - gameState.player.x), Math.abs(c.y - gameState.player.y)) <= 1
@@ -321,21 +340,21 @@ function placeItems() {
         const pool = near.length ? near : cells;
         const cell = pool[Math.floor(Math.random() * pool.length)];
         cells.splice(cells.indexOf(cell), 1);
-        gameState.items.push({ ...itemTypes[typeIndex], ...cell });
+        gameState.items.push({ ...definition, ...cell });
         gameState.grid[cell.y][cell.x] = 'item';
         return true;
     }
 
     // 序盤では装備が極端に運頼みにならないよう、入口付近に短剣・革の鎧を各1個保証。
-    if (floor === 1) placeItem(2, true);
-    if (floor === 2) placeItem(4, true);
+    if (floor === 1) placeItem(itemTypes[2], true);
+    if (floor === 2) placeItem(itemTypes[4], true);
 
     // 毎階層、最低1個の回復アイテムを確保できる。
     const weights = itemWeightsForFloor(floor);
-    placeItem(sampleWeightedIndex(weights.slice(0, 2)));
+    placeItem(itemTypes[sampleWeightedIndex(weights.slice(0, 2))]);
 
     while (gameState.items.length < itemCount && cells.length) {
-        placeItem(sampleItemType(floor));
+        placeItem(optionalLoot(floor));
     }
     // Guaranteed equipment/healing stays recognisable. One optional item is a chest.
     const guaranteed = floor <= 2 ? 2 : 1;
@@ -416,6 +435,7 @@ function generateFloor() {
 
     gameState.entrance = start;
     placeTrap();
+    placeFloorEvent();
     updatePlayerStats(); // 階層表示も即時更新
     updateVisibility(); // 可視性を更新
     renderGrid();

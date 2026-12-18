@@ -6,7 +6,7 @@ function pickupItem(item) {
         ? `${item.name}を拾いました。インベントリ [I] から使用できます。`
         : `${item.name}を拾いました。`);
     if (item.chest) addMessage(`宝箱から${item.name}を発見しました！`);
-    const { chest, ...carried } = item;
+    const { chest, secretReward, ...carried } = item;
     gameState.player.inventory.push(carried);
 }
 
@@ -33,6 +33,7 @@ function useItem(index) {
         if (recovered <= 0) return; // HP満タン時は消費しない
         player.inventory.splice(index, 1);
         player.hp += recovered;
+        gameState.runStats.consumables++;
         addMessage(`${item.name}を使用しました。HPが${recovered}回復しました。`);
     } else if (item.type === 'weapon' || item.type === 'armor') {
         const previous = player.equipment[item.type];
@@ -74,6 +75,8 @@ function showInventory() {
             let description;
             if (item.type === 'heal') {
                 description = `${item.name} (HP+${item.value})`;
+            } else if (item.type === 'consumable') {
+                description = `${item.name}（${itemDescription(item)}・戦闘用）`;
             } else if (item.type === 'weapon' || item.type === 'armor') {
                 const difference = equipmentBonus(item) - equipmentBonus(gameState.player.equipment[item.type]);
                 description = `${equipmentLabel(item)}　交換差分 ${difference >= 0 ? '+' : ''}${difference}`;
@@ -85,8 +88,8 @@ function showInventory() {
 
             const useButton = document.createElement('button');
             useButton.className = 'use-btn';
-            useButton.textContent = item.type === 'heal' ? '使用' : '装備';
-            useButton.disabled = item.type === 'heal' && gameState.player.hp === gameState.player.maxHp;
+            useButton.textContent = item.type === 'consumable' ? '戦闘用' : item.type === 'heal' ? '使用' : '装備';
+            useButton.disabled = item.type === 'consumable' || (item.type === 'heal' && gameState.player.hp === gameState.player.maxHp);
             useButton.addEventListener('click', () => useItem(index));
 
             itemElement.appendChild(itemText);

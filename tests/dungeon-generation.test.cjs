@@ -34,6 +34,7 @@ function verifyFloor(game, previous) {
         point.y >= room.y && point.y < room.y + room.height;
     assert(contains(rooms[0], entrance));
     assert(contains(rooms[1], stairs));
+    const hidden=state.secretRoom&&!state.secretRoom.opened?state.secretRoom.roomIndex:-1;
     for (const [i, room] of rooms.entries()) {
         assert(room.width >= 2 && room.width <= 3 && room.height >= 2 && room.height <= 3);
         assert(room.x >= 1 && room.y >= 1 && room.x + room.width < gridSize && room.y + room.height < gridSize);
@@ -42,7 +43,7 @@ function verifyFloor(game, previous) {
                 room.y + room.height < other.y || other.y + other.height < room.y);
         }
         for (let y = room.y; y < room.y + room.height; y++) {
-            for (let x = room.x; x < room.x + room.width; x++) assert.notEqual(grid[y][x], 'wall');
+            for (let x = room.x; x < room.x + room.width; x++) assert.equal(grid[y][x]==='wall',i===hidden);
         }
     }
     assert.equal(roomConnections.filter(c => !c.extra).length, rooms.length - 1);
@@ -56,7 +57,8 @@ function verifyFloor(game, previous) {
         for (const [i, cell] of connection.cells.entries()) {
             assert.notEqual(key(cell), key(stairs), 'Corridor doors must not use the exit tile');
             assert(!rooms.some((r, index) => index !== connection.from && index !== connection.to && contains(r, cell)));
-            assert.notEqual(grid[cell.y][cell.x], 'wall');
+            const sealed=(connection.from===hidden&&i<connection.cells.length-1)||(connection.to===hidden&&i>0);
+            assert.equal(grid[cell.y][cell.x]==='wall',sealed);
             if (i) {
                 const previous = connection.cells[i - 1];
                 assert.equal(Math.abs(previous.x - cell.x) + Math.abs(previous.y - cell.y), 1);
@@ -213,6 +215,7 @@ test('Walking onto stairs advances through all ten floors; final crown requires 
         }
         game.state.monsters = boss ? [boss] : [];
         game.state.items = [];
+        game.state.floorEvent = null; // isolate transition from healing/rewards
         if (boss) {
             // Reach and engage the real boss, then defeat it using the real battle functions.
             const approach = findPath(grid, entrance, boss, new Set([key(stairs), ...traps.map(key)]));

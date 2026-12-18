@@ -15,6 +15,7 @@ function setBattlePhase(phase) {
     for (const button of [attackBtn, defendBtn, fleeBtn]) {
         button.disabled = !ready;
     }
+    renderBattleItems();
     battleStatusEl.textContent = ready ? '行動を選択してください。'
         : phase === 'resolving' ? 'ターン処理中…'
         : phase ? '戦闘終了処理中…' : '';
@@ -25,6 +26,7 @@ function beginBattleAction() {
         !gameState.currentMonster || gameState.currentMonster.hp <= 0 ||
         gameState.player.hp <= 0) return false;
     setBattlePhase('resolving');
+    gameState.runStats.turns++;
     const effects = resolvePlayerStatuses();
     if (gameState.player.hp <= 0) {
         setBattlePhase('defeat-pending');
@@ -207,6 +209,7 @@ function monsterAttack() {
     playMonsterAttackAnimation();
     if (Math.random() < 0.85) {
         let damage = Math.max(1, monster.attack - player.defense) + intent.bonus;
+        if(intent.special && player.equipment.armor?.name==='守護の鎧') damage=Math.max(1,damage-2);
         if (guarding) {
             damage = Math.max(1, Math.floor(damage / 2));
             addBattleLog('ガード成功！ダメージを軽減した！');
@@ -221,7 +224,7 @@ function monsterAttack() {
 
         if (intent.special && guarding && player.hp > 0) {
             tactics.riposte = true;
-            addBattleLog('特殊攻撃を防いだ！ 次の命中攻撃で反撃ダメージ+5。');
+            addBattleLog(`特殊攻撃を防いだ！ 次の命中攻撃で反撃ダメージ+${riposteBonus()}。`);
         } else if (intent.special && player.hp > 0) {
             inflictStatus(intent.status, intent.duration);
             if (intent.drain) {
@@ -243,7 +246,7 @@ function monsterAttack() {
         // Defense also prepares a counter when the telegraphed special misses.
         if (guarding && intent.special) {
             tactics.riposte = true;
-            addBattleLog('特殊攻撃に備えた！ 次の命中攻撃で反撃ダメージ+5。');
+            addBattleLog(`特殊攻撃に備えた！ 次の命中攻撃で反撃ダメージ+${riposteBonus()}。`);
         }
     }
     // 敵の攻撃アニメーションが終わるまで次の入力を許可しない。
@@ -264,6 +267,13 @@ function monsterDefeated() {
 
     // 報酬決定
     const rewards = getMonsterRewards(monster);
+    gameState.runStats.defeats++;
+    if(isMidBoss(monster)) {
+        gameState.runStats.midBosses++;
+        const reward=itemByName(midBossLoot[monster.type]);
+        pickupItem(reward);
+        addBattleLog(`中ボス撃破報酬：${reward.name}！`);
+    }
 
     const player = gameState.player;
     player.xp = rewards.nextXp;
@@ -343,7 +353,68 @@ function winGame() {
     if (gameState.mode !== 'explore' || gameState.player.hp <= 0 ||
         gameState.currentFloor !== gameState.maxFloor || !gameState.bossDefeated) return;
     gameState.mode = 'won';
+    recordClear();
     winFloorEl.textContent = gameState.currentFloor;
     winModal.style.display = 'flex';
 }
 
+
+// Only usable consumables are displayed; duplicate stacks share one button.
+// The existing action lock ensures no double spend while a timer is active.
+function canUseBattleItem(item) {
+    if(!item||gameState.mode!=='battle'||gameState.battlePhase!=='ready')return false;
+    const s=gameState;
+    if(item.type==='heal')return s.player.hp<s.player.maxHp;
+    if(item.type!=='consumable')return false;
+    if(item.effect==='cleanse')return Object.values(s.combatTactics.statuses).some(v=>v>0);
+    return item.effect==='bomb'||item.effect==='smoke';
+}
+function renderBattleItems() {
+    const container=document.getElementById('battle-items');
+    container.innerHTML='';
+    if(gameState.mode!=='battle')return;
+    const stacks=new Map();
+    gameState.player.inventory.forEach((item,index)=>{
+        if(!['heal','consumable'].includes(item.type))return;
+        if(!stacks.has(item.name))stacks.set(item.name,{item,index,count:0});
+        stacks.get(item.name).count++;
+    });
+    const title=document.createElement('div');
+    title.textContent=stacks.size?'道具（使用で1ターン）':'使用できる道具なし';
+    container.appendChild(title);
+    for(const {item,index,count} of stacks.values()){
+        const button=document.createElement('button');
+        button.type='button';button.className='use-btn battle-item';
+        button.textContent=`${item.name} ×${count}（${itemDescription(item)}）`;
+        button.disabled=!canUseBattleItem(item);
+        button.addEventListener('click',()=>useBattleItem(index));
+        container.appendChild(button);
+    }
+}
+function useBattleItem(index) {
+    const s=gameState,p=s.player,item=p.inventory[index];
+    if(!canUseBattleItem(item))return false;
+    if(!beginBattleAction())return false; // poison can be fatal before use
+    p.inventory.splice(index,1);s.runStats.consumables++;
+    if(item.type==='heal') {
+        const amount=Math.min(item.value,p.maxHp-p.hp);p.hp+=amount;
+        addBattleLog(`${item.name}でHPが${amount}回復した！`);
+    } else if(item.effect==='cleanse') {
+        Object.keys(s.combatTactics.statuses).forEach(k=>s.combatTactics.statuses[k]=0);
+        addBattleLog('浄化薬で状態異常を解除した！');
+    } else if(item.effect==='bomb') {
+        const m=s.currentMonster;
+        m.hp=Math.max(0,m.hp-item.value);
+        addBattleLog(`火炎瓶で${item.value}ダメージ！`);
+        updateBattleHealth();
+        if(m.hp===0) {
+            setBattlePhase('victory-pending');scheduleBattleStep(monsterDefeated,600);return true;
+        }
+    } else if(item.effect==='smoke') {
+        addBattleLog('煙玉で確実に逃げ出した！');
+        setBattlePhase('flee');scheduleBattleStep(()=>finishBattle(),1000);return true;
+    }
+    updateBattleHealth();updateBattleTactics();renderBattleItems();
+    scheduleBattleStep(monsterAttack,500);
+    return true;
+}

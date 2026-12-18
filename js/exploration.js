@@ -47,10 +47,13 @@ function rememberTile(x, y) {
     const tile = gameState.grid[y][x];
     if (tile === 'item') {
         const item = gameState.items.find(i => i.x === x && i.y === y);
-        return item ? `item:${item.chest ? "B" : item.symbol}` : 'empty';
+        return item ? `item:${(item.chest || item.secretReward) ? "B" : item.symbol}` : 'empty';
     }
-    if (tile === 'wall' || tile === 'stairs' || tile === 'crown') return tile;
+    if (tile === 'wall') return secretDoorAt(x,y) ? 'wall:crack' : 'wall';
+    if (tile === 'stairs' || tile === 'crown') return tile;
     if (gameState.traps.some(t => t.x === x && t.y === y)) return 'trap';
+    const event=gameState.floorEvent;
+    if(event&&!event.used&&event.x===x&&event.y===y)return 'event:'+event.kind;
     return 'empty';
 }
 
@@ -77,6 +80,7 @@ function movePlayer(dx, dy) {
     // 壁・外周に加え、斜めの壁角抜けも禁止する。
     if (!canStep(gameState.player.x, gameState.player.y, dx, dy)) return false;
 
+    gameState.runStats.turns++;
     // 移動先のタイプに応じた処理
     switch (gameState.grid[newY][newX]) {
         case 'wall':
@@ -143,6 +147,8 @@ function movePlayer(dx, dy) {
         }
     }
 
+    triggerFloorEvent();
+
     // 視界の更新
     updateVisibility();
 
@@ -196,7 +202,7 @@ function moveMonsters() {
     if (gameState.mode !== 'explore') return;
     const player = gameState.player;
     for (const monster of gameState.monsters) {
-        if (monster.isBoss) continue; // 王冠の番人は移動しない
+        if (monster.isBoss || isMidBoss(monster)) continue; // 王冠の番人は移動しない
         const behavior = monsterBehavior(monster);
         let step = null;
         if (monsterSeesPlayer(monster)) {
@@ -244,6 +250,7 @@ function moveMonsters() {
 
 function waitTurn() {
     if (gameState.mode !== 'explore' || gameState.player.hp <= 0) return;
+    gameState.runStats.turns++;
     addMessage('その場で待機...');
     moveMonsters();
     updateVisibility();

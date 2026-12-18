@@ -12,6 +12,8 @@ function initGame() {
 
     // プレイヤーの初期化
     gameState.player = createPlayer();
+    gameState.runStats = newRunStats();
+    renderScores();
 
     gameState.currentFloor = 1;
     gameState.entrance = null;
@@ -30,6 +32,7 @@ moveNBtn.addEventListener('click', () => movePlayer(0, -1));
 moveNEBtn.addEventListener('click', () => movePlayer(1, -1));
 moveWBtn.addEventListener('click', () => movePlayer(-1, 0));
 moveWaitBtn.addEventListener('click', waitTurn);
+document.getElementById('search-btn').addEventListener('click', searchSecret);
 moveEBtn.addEventListener('click', () => movePlayer(1, 0));
 moveSWBtn.addEventListener('click', () => movePlayer(-1, 1));
 moveSBtn.addEventListener('click', () => movePlayer(0, 1));
@@ -119,6 +122,10 @@ document.addEventListener('keydown', (e) => {
             break;
         case 'x':
             waitTurn();
+            break;
+        case 'p':
+        case 'P':
+            if(!e.repeat) searchSecret();
             break;
         case 'i':
         case 'I':

@@ -35,7 +35,7 @@ test('Spawn weight tables are valid and sampling respects exact weights, includi
     assert(result.actualItems[9][7] > 0); // battle axe
 });
 
-test('All eight items and six regular monster types can actually spawn in generated floors', () => {
+test('All fifteen items and six regular plus three mid-boss species spawn in generated floors', () => {
     const game = createGame(2026);
     const itemNames = new Set(), monsterNames = new Set();
     for (let run = 0; run < 20; run++) {
@@ -49,8 +49,8 @@ test('All eight items and six regular monster types can actually spawn in genera
             for (const enemy of game.state.monsters) if (!enemy.isBoss) monsterNames.add(enemy.name);
         }
     }
-    assert.equal(itemNames.size, 8);
-    assert.equal(monsterNames.size, 6);
+    assert.equal(itemNames.size, 15);
+    assert.equal(monsterNames.size, 9);
     assert(itemNames.has('プレートアーマー'));
     assert(itemNames.has('戦斧'));
     assert(!monsterNames.has('レヴナント'));
@@ -153,10 +153,10 @@ test('Experience is guaranteed, rolls over across levels and grants only the con
 
 test('Item base strengths stay distinct and independent of the floor', () => {
     const game = createGame(6);
-    const items = JSON.parse(game.run('JSON.stringify(itemTypes)'));
+    const items = JSON.parse(game.run('JSON.stringify(allItemTypes)'));
     assert.deepEqual(items.filter(i=>i.type==='heal').map(i=>i.value), [10,25]);
-    assert.deepEqual(items.filter(i=>i.type==='weapon').map(i=>i.attackBonus), [2,4,6]);
-    assert.deepEqual(items.filter(i=>i.type==='armor').map(i=>i.defenseBonus), [2,3,5]);
+    assert.deepEqual(items.filter(i=>i.type==='weapon').map(i=>i.attackBonus), [2,4,6,3,5]);
+    assert.deepEqual(items.filter(i=>i.type==='armor').map(i=>i.defenseBonus), [2,3,5,3,4]);
     for (let floor=1; floor<=10; floor++) {
         game.state.currentFloor = floor;
         game.run('generateFloor()');
