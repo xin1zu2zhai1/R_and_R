@@ -27,6 +27,49 @@ function verifyFloor(game, previous) {
         assert.equal(grid[i][0], 'wall');
         assert.equal(grid[i][gridSize - 1], 'wall');
     }
+    // Check room geometry and corridor connectivity independently of validatePath().
+    const { rooms, roomConnections } = state;
+    assert(rooms.length >= 4 && rooms.length <= 5);
+    const contains = (room, point) => point.x >= room.x && point.x < room.x + room.width &&
+        point.y >= room.y && point.y < room.y + room.height;
+    assert(contains(rooms[0], entrance));
+    assert(contains(rooms[1], stairs));
+    for (const [i, room] of rooms.entries()) {
+        assert(room.width >= 3 && room.width <= 5 && room.height >= 3 && room.height <= 5);
+        assert(room.x >= 1 && room.y >= 1 && room.x + room.width < gridSize && room.y + room.height < gridSize);
+        for (const other of rooms.slice(i + 1)) {
+            assert(room.x + room.width < other.x || other.x + other.width < room.x ||
+                room.y + room.height < other.y || other.y + other.height < room.y);
+        }
+        for (let y = room.y; y < room.y + room.height; y++) {
+            for (let x = room.x; x < room.x + room.width; x++) assert.notEqual(grid[y][x], 'wall');
+        }
+    }
+    assert.equal(roomConnections.filter(c => !c.extra).length, rooms.length - 1);
+    for (const connection of roomConnections) {
+        assert(contains(rooms[connection.from], connection.cells[0]));
+        assert(contains(rooms[connection.to], connection.cells.at(-1)));
+        for (const [i, cell] of connection.cells.entries()) {
+            assert.notEqual(grid[cell.y][cell.x], 'wall');
+            if (i) {
+                const previous = connection.cells[i - 1];
+                assert.equal(Math.abs(previous.x - cell.x) + Math.abs(previous.y - cell.y), 1);
+            }
+        }
+    }
+    const reachable = new Set([key(entrance)]);
+    const queue = [entrance];
+    for (let i = 0; i < queue.length; i++) {
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const next = { x: queue[i].x + dx, y: queue[i].y + dy };
+            if (!grid[next.y]?.[next.x] || grid[next.y][next.x] === 'wall' || reachable.has(key(next))) continue;
+            reachable.add(key(next));
+            queue.push(next);
+        }
+    }
+    assert.equal(reachable.size, grid.flat().filter(c => c !== 'wall').length);
+    assert.equal(state.monsters.length, 5 + Math.floor(currentFloor / 2));
+    assert.equal(state.items.length, 3 + Math.floor(currentFloor / 3));
     const occupied = new Set([key(entrance), key(stairs)]);
     for (const [entities, tile] of [[state.monsters, 'monster'], [state.items, 'item']]) {
         for (const entity of entities) {
@@ -69,6 +112,7 @@ test('100 seeded 10-floor games: random, distinct and reachable endpoints', () =
     const game = createGame(123456);
     const starts = new Set();
     const ends = new Set();
+    const layouts = Array.from({ length: 10 }, () => new Set());
     for (let run = 0; run < 100; run++) {
         game.run('initGame()');
         let previous;
@@ -80,8 +124,11 @@ test('100 seeded 10-floor games: random, distinct and reachable endpoints', () =
             previous = verifyFloor(game, previous);
             starts.add(previous.start);
             ends.add(previous.end);
+            layouts[floor-1].add(game.state.grid.map(row => row.map(c => c === 'wall' ? '#' : '.').join('')).join(''));
+            assert.equal(game.state.roomConnections.filter(c => c.extra).length, floor >= 6 ? 2 : 1);
         }
     }
+    assert(layouts.every(layout => layout.size >= 95), "Layouts should vary across games");
     assert(starts.size > 100, 'Entrance should vary across the map');
     assert(ends.size > 100, 'Exit should vary across the map');
     console.log(`1,000 floors: ${starts.size} distinct entrance coordinates, ${ends.size} distinct exit coordinates`);

@@ -400,7 +400,11 @@
         }
 
         .remembered {
-            opacity: 0.3;
+            opacity: 0.42;
+        }
+
+        .monster.alerted {
+            box-shadow: inset 0 0 0 2px #f59e0b;
         }
         
         .battle-hint {
@@ -566,7 +570,8 @@
         </div>
         
         <div class="game-info">
-            <div>プレイヤー: @　壁: #　敵: M　物: I　階段: ></div>
+            <div>自分: @　壁: #　敵: S/G/O/K/Z/V/R　物: H/W/A　階段: &gt;　王冠: C</div>
+            <div>?: 未探索　薄い表示: 探索済み　敵の橙枠: 警戒中</div>
         </div>
         
         <!-- マップとメッセージログを横並びにする -->
@@ -770,7 +775,9 @@
             grid: [],
             gridSize: 15,
             visibilityMap: [], // 可視性マップ（現在の視界）
-            memoryMap: [],     // 記憶マップ（過去に見た場所）
+            memoryMap: [],     // 観測済みの地形・アイテムのスナップショット
+            rooms: [],         // 部屋の矩形情報
+            roomConnections: [], // 部屋同士を接続する通路
             player: createPlayer(),
             monsters: [],
             items: [],
@@ -1032,32 +1039,73 @@
             }
         }
 
-        // プレイヤー周辺の可視性を更新
-        function updateVisibility() {
-            // 視界範囲 (プレイヤーを中心に5x5)
-            const visionRadius = 2; // 半径2で5x5になる (中心から上下左右に2マス)
-            
-            // まず最初にすべてのマスを不可視にリセット
-            for (let y = 0; y < gameState.gridSize; y++) {
-                for (let x = 0; x < gameState.gridSize; x++) {
-                    gameState.visibilityMap[y][x] = false;
+        const playerVisionRadius = 2; // 従来の5×5範囲を維持
+        const monsterVisionRadius = 4;
+        const monsterMemoryTurns = 4;
+        const cardinalDirections = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+        function inBounds(x, y) {
+            return x >= 0 && y >= 0 && x < gameState.gridSize && y < gameState.gridSize;
+        }
+
+        function isWall(x, y) {
+            return !inBounds(x, y) || gameState.grid[y][x] === 'wall';
+        }
+
+        // マスの中心同士を結ぶ視線。格子の境界を順にたどる（supercover）。
+        // 最初にぶつかった壁自体は見えるが、その先や壁の角を抜けた先は見えない。
+        function hasLineOfSight(fromX, fromY, toX, toY) {
+            if (!inBounds(fromX, fromY) || !inBounds(toX, toY)) return false;
+            const nx = Math.abs(toX - fromX), ny = Math.abs(toY - fromY);
+            const sx = Math.sign(toX - fromX), sy = Math.sign(toY - fromY);
+            let x = fromX, y = fromY, ix = 0, iy = 0;
+            while (ix < nx || iy < ny) {
+                const horizontal = (1 + 2 * ix) * ny;
+                const vertical = (1 + 2 * iy) * nx;
+                if (horizontal === vertical) {
+                    // 斜めの角をまたぐ場合、両側に遮蔽物がないことを確認する。
+                    if (isWall(x + sx, y) || isWall(x, y + sy)) return false;
+                    x += sx; y += sy; ix++; iy++;
+                } else if (horizontal < vertical) {
+                    x += sx; ix++;
+                } else {
+                    y += sy; iy++;
                 }
+                if (x === toX && y === toY) return true;
+                if (isWall(x, y)) return false;
             }
-            
-            // プレイヤーの周囲を可視に設定
-            for (let dy = -visionRadius; dy <= visionRadius; dy++) {
-                for (let dx = -visionRadius; dx <= visionRadius; dx++) {
-                    const x = gameState.player.x + dx;
-                    const y = gameState.player.y + dy;
-                    
-                    // グリッド内かチェック
-                    if (x >= 0 && y >= 0 && x < gameState.gridSize && y < gameState.gridSize) {
-                        gameState.visibilityMap[y][x] = true;
-                        
-                        // 壁の場合は記憶に残す
-                        if (gameState.grid[y][x] === 'wall') {
-                            gameState.memoryMap[y][x] = true;
-                        }
+            return true;
+        }
+
+        // 壁越しの斜め移動を禁止する。部屋の出入口や狭い通路を利用して移動する。
+        function canStep(fromX, fromY, dx, dy) {
+            if (!Number.isInteger(dx) || !Number.isInteger(dy) ||
+                Math.abs(dx) > 1 || Math.abs(dy) > 1 || (!dx && !dy) ||
+                isWall(fromX + dx, fromY + dy)) return false;
+            if (dx && dy && (isWall(fromX + dx, fromY) || isWall(fromX, fromY + dy))) return false;
+            return true;
+        }
+
+        // 観測時の情報だけを記憶する。見えない敵やプレイヤーの移動は記憶に残さない。
+        function rememberTile(x, y) {
+            const tile = gameState.grid[y][x];
+            if (tile === 'item') {
+                const item = gameState.items.find(i => i.x === x && i.y === y);
+                return item ? `item:${item.symbol}` : 'empty';
+            }
+            if (tile === 'wall' || tile === 'stairs' || tile === 'crown') return tile;
+            return 'empty';
+        }
+
+        function updateVisibility() {
+            const { player, visibilityMap, memoryMap } = gameState;
+            for (const row of visibilityMap) row.fill(false);
+            for (let dy = -playerVisionRadius; dy <= playerVisionRadius; dy++) {
+                for (let dx = -playerVisionRadius; dx <= playerVisionRadius; dx++) {
+                    const x = player.x + dx, y = player.y + dy;
+                    if (inBounds(x, y) && hasLineOfSight(player.x, player.y, x, y)) {
+                        visibilityMap[y][x] = true;
+                        memoryMap[y][x] = rememberTile(x, y);
                     }
                 }
             }
@@ -1080,10 +1128,7 @@
             gameState.entrance = null;
             gameState.stairs = { x: 0, y: 0 };
             
-            // 可視性マップと記憶マップの初期化
-            gameState.visibilityMap = Array(gameState.gridSize).fill().map(() => Array(gameState.gridSize).fill(false));
-            gameState.memoryMap = Array(gameState.gridSize).fill().map(() => Array(gameState.gridSize).fill(false));
-            
+            // 可視性・記憶はフロア生成時に初期化する。
             // UIの更新
             updatePlayerStats();
             
@@ -1134,195 +1179,176 @@
             return { start, end: pick(exits) };
         }
 
-        // グリッドを生成（経路確保版）
-        function generateGrid(start, end) {
-            gameState.grid = [];
-            gameState.visibilityMap = [];
-            gameState.memoryMap = [];
-            
-            // 空のグリッドを作成
-            for (let y = 0; y < gameState.gridSize; y++) {
-                const row = [];
-                const visRow = [];
-                const memRow = [];
-                for (let x = 0; x < gameState.gridSize; x++) {
-                    // 外周は壁にする
-                    if (x === 0 || y === 0 || x === gameState.gridSize - 1 || y === gameState.gridSize - 1) {
-                        row.push('wall');
-                    } else {
-                        // 最初は全て空きマスにする（後で壁を配置）
-                        row.push('empty');
-                    }
-                    // 初期状態ではすべてのマスを非表示に
-                    visRow.push(false);
-                    memRow.push(false);
+        // 部屋と通路によるダンジョン生成。最初は全マスを壁にし、必要な部分だけ掘る。
+        function resetDungeonGrid() {
+            const n = gameState.gridSize;
+            gameState.grid = Array.from({ length: n }, () => Array(n).fill('wall'));
+            gameState.visibilityMap = Array.from({ length: n }, () => Array(n).fill(false));
+            gameState.memoryMap = Array.from({ length: n }, () => Array(n).fill(null));
+            gameState.rooms = [];
+            gameState.roomConnections = [];
+        }
+
+        function anchorRoom(point) {
+            const max = gameState.gridSize - 4;
+            return {
+                x: Math.max(1, Math.min(max, point.x - 1)),
+                y: Math.max(1, Math.min(max, point.y - 1)),
+                width: 3, height: 3
+            };
+        }
+
+        function roomFits(room, others) {
+            if (room.x < 1 || room.y < 1 || room.x + room.width >= gameState.gridSize ||
+                room.y + room.height >= gameState.gridSize) return false;
+            // 部屋同士を接触させず、少なくとも1マスの壁を残す。
+            return others.every(other =>
+                room.x + room.width < other.x || other.x + other.width < room.x ||
+                room.y + room.height < other.y || other.y + other.height < room.y
+            );
+        }
+
+        function roomCenter(room) {
+            return { x: room.x + Math.floor(room.width / 2), y: room.y + Math.floor(room.height / 2) };
+        }
+
+        function chooseRoomCandidates(rooms) {
+            const candidates = [];
+            for (let y = 1; y <= gameState.gridSize - 4; y++) {
+                for (let x = 1; x <= gameState.gridSize - 4; x++) {
+                    const candidate = { x, y, width: 3, height: 3 };
+                    if (roomFits(candidate, rooms)) candidates.push(candidate);
                 }
-                gameState.grid.push(row);
-                gameState.visibilityMap.push(visRow);
-                gameState.memoryMap.push(memRow);
             }
-            
-            // プレイヤーの初期位置・階段/王冠の位置
-            const { x: startX, y: startY } = start;
-            const { x: endX, y: endY } = end;
-            gameState.player.x = startX;
-            gameState.player.y = startY;
-            
-            // 最終フロアの場合は王冠を配置
-            const symbol = gameState.currentFloor === gameState.maxFloor ? 'crown' : 'stairs';
-            gameState.stairs = { x: endX, y: endY };
-            
-            // 始点から終点への経路を確保
-            ensurePath(startX, startY, endX, endY);
-            
-            // 経路以外の場所にランダムに壁を配置
-            addRandomWalls();
-            clearPathMarkers(); // 壁の配置後に確保した経路を通行可能なマスに戻す
-            
-            // プレイヤーと階段(王冠)を配置
-            gameState.grid[startY][startX] = 'player';
-            gameState.grid[endY][endX] = symbol;
-            
-            // モンスターの配置
+            return candidates;
+        }
+
+        function enlargeRoom(index, rooms) {
+            const room = rooms[index];
+            const others = rooms.filter((_, i) => i !== index);
+            const candidates = [];
+            if (room.width < 5) {
+                candidates.push({ ...room, x: room.x - 1, width: room.width + 1 });
+                candidates.push({ ...room, width: room.width + 1 });
+            }
+            if (room.height < 5) {
+                candidates.push({ ...room, y: room.y - 1, height: room.height + 1 });
+                candidates.push({ ...room, height: room.height + 1 });
+            }
+            const available = candidates.filter(candidate => roomFits(candidate, others));
+            if (available.length) rooms[index] = available[Math.floor(Math.random() * available.length)];
+        }
+
+        function carveRoom(room) {
+            for (let y = room.y; y < room.y + room.height; y++) {
+                for (let x = room.x; x < room.x + room.width; x++) gameState.grid[y][x] = 'empty';
+            }
+        }
+
+        // L字の幅1マスの通路候補。端点は必ず部屋の内部。
+        function corridorPath(from, to, horizontalFirst) {
+            let { x, y } = from;
+            const cells = [{ x, y }];
+            const stepX = () => {
+                while (x !== to.x) {
+                    x += Math.sign(to.x - x);
+                    cells.push({ x, y });
+                }
+            };
+            const stepY = () => {
+                while (y !== to.y) {
+                    y += Math.sign(to.y - y);
+                    cells.push({ x, y });
+                }
+            };
+            if (horizontalFirst) { stepX(); stepY(); }
+            else { stepY(); stepX(); }
+            return cells;
+        }
+
+        function carveConnection(from, to, cells, extra = false) {
+            for (const { x, y } of cells) gameState.grid[y][x] = 'empty';
+            gameState.roomConnections.push({ from, to, extra, cells });
+        }
+
+        function connectRooms(rooms, simple) {
+            // 最短距離に近い部屋同士を順次接続し、連結な木を作る（Prim法）。
+            const centers = rooms.map(roomCenter);
+            const connected = new Set([0]);
+            const usedPairs = new Set();
+            const pairKey = (a, b) => `${Math.min(a, b)},${Math.max(a, b)}`;
+            while (connected.size < rooms.length) {
+                let shortest = Infinity, choices = [];
+                for (const from of connected) {
+                    for (let to = 0; to < rooms.length; to++) {
+                        if (connected.has(to)) continue;
+                        const a = centers[from], b = centers[to];
+                        const distance = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+                        if (distance < shortest) { shortest = distance; choices = []; }
+                        if (distance === shortest) choices.push({ from, to });
+                    }
+                }
+                const { from, to } = simple ? choices[0] : choices[Math.floor(Math.random() * choices.length)];
+                const horizontalFirst = simple || Math.random() < 0.5;
+                carveConnection(from, to, corridorPath(centers[from], centers[to], horizontalFirst));
+                connected.add(to);
+                usedPairs.add(pairKey(from, to));
+            }
+            if (simple) return;
+            // 追加通路は既存の通路と完全に重ならないものに限定し、迂回路を作る。
+            const extraCount = gameState.currentFloor >= 6 ? 2 : 1;
+            for (let i = 0; i < extraCount; i++) {
+                const candidates = [];
+                for (let from = 0; from < rooms.length; from++) {
+                    for (let to = from + 1; to < rooms.length; to++) {
+                        if (usedPairs.has(pairKey(from, to))) continue;
+                        for (const horizontalFirst of [true, false]) {
+                            const cells = corridorPath(centers[from], centers[to], horizontalFirst);
+                            if (cells.some(c => gameState.grid[c.y][c.x] === 'wall')) {
+                                candidates.push({ from, to, cells });
+                            }
+                        }
+                    }
+                }
+                if (!candidates.length) break;
+                const { from, to, cells } = candidates[Math.floor(Math.random() * candidates.length)];
+                carveConnection(from, to, cells, true);
+                usedPairs.add(pairKey(from, to));
+            }
+        }
+
+        function buildDungeonLayout(start, end, simple = false) {
+            resetDungeonGrid();
+            // 入口・出口の両側に最低3×3の部屋を確保。距離6以上なので接触しない。
+            const rooms = [anchorRoom(start), anchorRoom(end)];
+            const targetRooms = simple ? 4 : (gameState.currentFloor >= 6 ? 5 : 4);
+            while (rooms.length < targetRooms) {
+                const candidates = chooseRoomCandidates(rooms);
+                if (!candidates.length) break;
+                rooms.push(simple ? candidates[0] : candidates[Math.floor(Math.random() * candidates.length)]);
+            }
+            // 追加の部屋を確保したあと、部屋をランダムに最大5×5まで拡張する。
+            if (!simple) {
+                for (let i = 0; i < rooms.length; i++) {
+                    const expansions = 1 + Math.floor(Math.random() * 4);
+                    for (let j = 0; j < expansions; j++) enlargeRoom(i, rooms);
+                }
+            }
+            gameState.rooms = rooms;
+            rooms.forEach(carveRoom);
+            connectRooms(rooms, simple);
+            gameState.player.x = start.x;
+            gameState.player.y = start.y;
+            gameState.stairs = { ...end };
+            gameState.grid[start.y][start.x] = 'player';
+            gameState.grid[end.y][end.x] = gameState.currentFloor === gameState.maxFloor ? 'crown' : 'stairs';
             placeMonsters();
-            
-            // アイテムの配置
             placeItems();
         }
 
-        // 始点から終点への経路を確保する関数
-        function ensurePath(startX, startY, endX, endY) {
-            // 単純な経路生成（水平→垂直移動）
-            let currentX = startX;
-            let currentY = startY;
-            gameState.grid[startY][startX] = 'path';
-            
-            // 水平方向に移動（横移動を先に行う）
-            while (currentX !== endX) {
-                currentX += Math.sign(endX - currentX);
-                // この経路上のマスを空きマスとして確保
-                gameState.grid[currentY][currentX] = 'path'; // 一時的に'path'としてマーク
-            }
-            
-            // 垂直方向に移動
-            while (currentY !== endY) {
-                currentY += Math.sign(endY - currentY);
-                // この経路上のマスを空きマスとして確保
-                gameState.grid[currentY][currentX] = 'path'; // 一時的に'path'としてマーク
-            }
-            
-            // フロアレベルに応じて経路をさらに複雑にする
-            addComplexity(startX, startY, endX, endY, gameState.currentFloor);
-        }
-
-        // 壁の配置が終わるまで経路マーカーを保持する
-        function clearPathMarkers() {
-            // 'path'を'empty'に変換
-            for (let y = 0; y < gameState.gridSize; y++) {
-                for (let x = 0; x < gameState.gridSize; x++) {
-                    if (gameState.grid[y][x] === 'path') {
-                        gameState.grid[y][x] = 'empty';
-                    }
-                }
-            }
-        }
-
-        // 経路に複雑さを追加する関数
-        function addComplexity(startX, startY, endX, endY, floorLevel) {
-            // フロアレベルに応じて追加する経路の数を決定
-            const additionalPaths = Math.min(2 + Math.floor(floorLevel / 2), 5);
-            
-            for (let i = 0; i < additionalPaths; i++) {
-                // ランダムな中間点を選択
-                const midX = Math.floor(Math.random() * (gameState.gridSize - 4)) + 2;
-                const midY = Math.floor(Math.random() * (gameState.gridSize - 4)) + 2;
-                
-                // 既存の経路上のランダムな点を選択
-                let pathX = startX, pathY = startY;
-                
-                // 既存の経路上のランダムな点を探す
-                const points = [];
-                for (let y = 0; y < gameState.gridSize; y++) {
-                    for (let x = 0; x < gameState.gridSize; x++) {
-                        if (gameState.grid[y][x] === 'path') {
-                            points.push({x, y});
-                        }
-                    }
-                }
-                
-                if (points.length > 0) {
-                    const randomPoint = points[Math.floor(Math.random() * points.length)];
-                    pathX = randomPoint.x;
-                    pathY = randomPoint.y;
-                    
-                    // 中間点への経路を作成
-                    let currentX = pathX;
-                    let currentY = pathY;
-                    
-                    // ランダムに水平か垂直かを決定
-                    if (Math.random() < 0.5) {
-                        // 水平→垂直
-                        while (currentX !== midX) {
-                            currentX += Math.sign(midX - currentX);
-                            gameState.grid[currentY][currentX] = 'path';
-                        }
-                        
-                        while (currentY !== midY) {
-                            currentY += Math.sign(midY - currentY);
-                            gameState.grid[currentY][currentX] = 'path';
-                        }
-                    } else {
-                        // 垂直→水平
-                        while (currentY !== midY) {
-                            currentY += Math.sign(midY - currentY);
-                            gameState.grid[currentY][currentX] = 'path';
-                        }
-                        
-                        while (currentX !== midX) {
-                            currentX += Math.sign(midX - currentX);
-                            gameState.grid[currentY][currentX] = 'path';
-                        }
-                    }
-                }
-            }
-        }
-
-        // 経路以外の場所にランダムに壁を配置
-        function addRandomWalls() {
-            // フロアレベルに応じて壁の密度を調整
-            const wallDensity = 0.2 + (gameState.currentFloor / 50); // 最大で0.4程度
-            
-            for (let y = 1; y < gameState.gridSize - 1; y++) {
-                for (let x = 1; x < gameState.gridSize - 1; x++) {
-                    // 経路上のマス（path）でなければ、ランダムに壁を配置
-                    if (gameState.grid[y][x] === 'empty' && Math.random() < wallDensity) {
-                        gameState.grid[y][x] = 'wall';
-                    }
-                }
-            }
-            
-            // プレイヤーの初期位置の周辺は壁にしない（移動の自由度を確保）
-            clearAreaAroundPlayer();
-        }
-
-        // プレイヤーの初期位置周辺をクリアにする関数
-        function clearAreaAroundPlayer() {
-            const clearRadius = 1; // プレイヤーの周囲1マスをクリア
-            
-            for (let dy = -clearRadius; dy <= clearRadius; dy++) {
-                for (let dx = -clearRadius; dx <= clearRadius; dx++) {
-                    const x = gameState.player.x + dx;
-                    const y = gameState.player.y + dy;
-                    
-                    // グリッド内かチェック
-                    if (x > 0 && y > 0 && x < gameState.gridSize - 1 && y < gameState.gridSize - 1) {
-                        // 壁の場合は空きマスに変更
-                        if (gameState.grid[y][x] === 'wall') {
-                            gameState.grid[y][x] = 'empty';
-                        }
-                    }
-                }
-            }
+        // 通常生成と予備生成は同じランダムな入口・出口を使う。
+        function generateGrid(start, end) {
+            buildDungeonLayout(start, end);
         }
 
         // 通常敵の階層補正を緩やかにし、ボスは専用ステータスを使う。
@@ -1336,7 +1362,10 @@
                 attack: isBoss ? monsterType.baseAttack : Math.floor(monsterType.baseAttack * (1 + depth * 0.17)),
                 defense: isBoss ? monsterType.baseDefense : Math.floor(monsterType.baseDefense * (1 + depth * 0.13)),
                 symbol: monsterType.symbol,
-                isBoss
+                isBoss,
+                aiState: 'wander',
+                lastSeenPlayer: null,
+                searchTurns: 0
             };
         }
 
@@ -1456,108 +1485,29 @@
             }
         }
 
-        // 経路の到達可能性を検証する関数
+        // 4方向で全ての非壁マスにつながることを検証する。
+        // 斜めの角抜けを禁止しても入口・出口、部屋・アイテムに到達できる。
         function validatePath() {
-            // 幅優先探索で始点から終点までの経路が存在するか確認
-            const visited = Array(gameState.gridSize).fill().map(() => Array(gameState.gridSize).fill(false));
-            const queue = [{x: gameState.player.x, y: gameState.player.y}];
-            visited[gameState.player.y][gameState.player.x] = true;
-            
-            const directions = [
-                {dx: 0, dy: -1}, // 上
-                {dx: 1, dy: 0},  // 右
-                {dx: 0, dy: 1},  // 下
-                {dx: -1, dy: 0}, // 左
-                {dx: -1, dy: -1}, // 左上
-                {dx: 1, dy: -1},  // 右上
-                {dx: -1, dy: 1},  // 左下
-                {dx: 1, dy: 1}    // 右下
-            ];
-            
-            while (queue.length > 0) {
-                const current = queue.shift();
-                
-                // 終点に到達したか確認
-                if (current.x === gameState.stairs.x && current.y === gameState.stairs.y) {
-                    return true; // 経路が存在する
-                }
-                
-                // 隣接するマスを探索
-                for (const dir of directions) {
-                    const nextX = current.x + dir.dx;
-                    const nextY = current.y + dir.dy;
-                    
-                    // グリッド内かつ未訪問かつ通行可能なマスか確認
-                    if (
-                        nextX >= 0 && nextY >= 0 && 
-                        nextX < gameState.gridSize && nextY < gameState.gridSize &&
-                        !visited[nextY][nextX] && 
-                        gameState.grid[nextY][nextX] !== 'wall'
-                    ) {
-                        visited[nextY][nextX] = true;
-                        queue.push({x: nextX, y: nextY});
+            const { player, grid, stairs } = gameState;
+            const queue = [{ x: player.x, y: player.y }];
+            const visited = new Set([`${player.x},${player.y}`]);
+            for (let i = 0; i < queue.length; i++) {
+                const { x, y } = queue[i];
+                for (const [dx, dy] of cardinalDirections) {
+                    const nx = x + dx, ny = y + dy, key = `${nx},${ny}`;
+                    if (!isWall(nx, ny) && !visited.has(key)) {
+                        visited.add(key);
+                        queue.push({ x: nx, y: ny });
                     }
                 }
             }
-            
-            return false; // 経路が存在しない
+            return visited.has(`${stairs.x},${stairs.y}`) &&
+                queue.length === grid.flat().filter(tile => tile !== 'wall').length;
         }
 
-        // シンプルなグリッドを生成（確実に経路が存在する）
+        // 予備生成も部屋・通路型。単純な連結木で確実に接続する。
         function generateSimpleGrid(start, end) {
-            gameState.grid = [];
-            gameState.visibilityMap = [];
-            gameState.memoryMap = [];
-            
-            // 空のグリッドを作成
-            for (let y = 0; y < gameState.gridSize; y++) {
-                const row = [];
-                const visRow = [];
-                const memRow = [];
-                for (let x = 0; x < gameState.gridSize; x++) {
-                    // 外周は壁にする
-                    if (x === 0 || y === 0 || x === gameState.gridSize - 1 || y === gameState.gridSize - 1) {
-                        row.push('wall');
-                    } else {
-                        // 内部は基本的に空きマス
-                        row.push('empty');
-                    }
-                    visRow.push(false);
-                    memRow.push(false);
-                }
-                gameState.grid.push(row);
-                gameState.visibilityMap.push(visRow);
-                gameState.memoryMap.push(memRow);
-            }
-            
-            // 少しだけ壁を配置（十字パターン）
-            const center = Math.floor(gameState.gridSize / 2);
-            for (let i = 1; i < gameState.gridSize - 1; i++) {
-                if (i !== 1 && i !== gameState.gridSize - 2 && i !== center) {
-                    gameState.grid[i][center] = 'wall'; // 縦の壁
-                    gameState.grid[center][i] = 'wall'; // 横の壁
-                }
-            }
-            
-            // 通常生成と同じランダムな入口・出口を使用し、十字の壁にも経路を確保
-            gameState.player.x = start.x;
-            gameState.player.y = start.y;
-            const { x: endX, y: endY } = end;
-            ensurePath(start.x, start.y, endX, endY);
-            clearPathMarkers();
-            clearAreaAroundPlayer();
-            gameState.grid[start.y][start.x] = 'player';
-
-            // 階段/王冠の配置
-            const symbol = gameState.currentFloor === gameState.maxFloor ? 'crown' : 'stairs';
-            gameState.grid[endY][endX] = symbol;
-            gameState.stairs = { x: endX, y: endY };
-            
-            // モンスターの配置
-            placeMonsters();
-            
-            // アイテムの配置
-            placeItems();
+            buildDungeonLayout(start, end, true);
         }
 
         // フロア生成関数の拡張（経路検証を追加）
@@ -1590,66 +1540,62 @@
             }
         }
 
-        // グリッドの描画
+        // 現在見えるセルと、観測済みセルの描画を分離する。
+        function renderKnownTile(cell, tile) {
+            switch (tile) {
+                case 'wall':
+                    cell.classList.add('wall');
+                    cell.textContent = '#';
+                    break;
+                case 'stairs':
+                    cell.classList.add('stairs');
+                    cell.textContent = '>';
+                    break;
+                case 'crown':
+                    cell.classList.add('crown');
+                    cell.textContent = 'C';
+                    break;
+                default:
+                    if (tile.startsWith('item:')) {
+                        cell.classList.add('item');
+                        cell.textContent = tile.slice(5);
+                    } else {
+                        cell.textContent = '.';
+                    }
+                    break;
+            }
+        }
+
         function renderGrid() {
-            // グリッドをクリア
             gameGrid.innerHTML = '';
-            
-            // グリッドを描画
             for (let y = 0; y < gameState.gridSize; y++) {
                 for (let x = 0; x < gameState.gridSize; x++) {
                     const cell = document.createElement('div');
                     cell.className = 'cell';
-                    
-                    // マスが可視か記憶されているかチェック
                     if (gameState.visibilityMap[y][x]) {
-                        // 現在の視界内
-                        switch (gameState.grid[y][x]) {
-                            case 'wall':
-                                cell.classList.add('wall');
-                                cell.textContent = '#';
-                                break;
-                            case 'player':
-                                cell.classList.add('player');
-                                cell.textContent = '@';
-                                break;
-                            case 'monster':
-                                cell.classList.add('monster');
-                                const monster = gameState.monsters.find(m => m.x === x && m.y === y);
-                                cell.textContent = monster ? monster.symbol : 'M';
-                                break;
-                            case 'item':
-                                cell.classList.add('item');
-                                const item = gameState.items.find(i => i.x === x && i.y === y);
-                                cell.textContent = item ? item.symbol : 'I';
-                                break;
-                            case 'stairs':
-                                cell.classList.add('stairs');
-                                cell.textContent = '>';
-                                break;
-                            case 'crown':
-                                cell.classList.add('crown');
-                                cell.textContent = 'C';
-                                break;
-                            case 'path': // 経路表示（デバッグ用）
-                                cell.classList.add('path');
-                                cell.textContent = '.';
-                                break;
-                            default:
-                                cell.textContent = '.';
-                                break;
+                        const tile = gameState.grid[y][x];
+                        if (tile === 'player') {
+                            cell.classList.add('player');
+                            cell.textContent = '@';
+                        } else if (tile === 'monster') {
+                            const monster = gameState.monsters.find(m => m.x === x && m.y === y);
+                            cell.classList.add('monster');
+                            cell.textContent = monster ? monster.symbol : 'M';
+                            if (monster && !monster.isBoss && monster.aiState !== 'wander') {
+                                cell.classList.add('alerted');
+                                cell.title = monster.aiState === 'chase' ? '追跡中' : '捜索中';
+                            }
+                        } else {
+                            renderKnownTile(cell, rememberTile(x, y));
                         }
-                    } else if (gameState.memoryMap[y][x] && gameState.grid[y][x] === 'wall') {
-                        // 記憶している壁
-                        cell.classList.add('wall');
+                    } else if (gameState.memoryMap[y][x] !== null) {
+                        // 未観測の変化を現在のグリッドから読み取らない。
+                        renderKnownTile(cell, gameState.memoryMap[y][x]);
                         cell.classList.add('remembered');
-                        cell.textContent = '#';
                     } else {
-                        // 不可視のマスは「?」で表示
                         cell.classList.add('hidden');
                         cell.textContent = '?';
                     }
-                    
                     gameGrid.appendChild(cell);
                 }
             }
@@ -1661,10 +1607,8 @@
             const newX = gameState.player.x + dx;
             const newY = gameState.player.y + dy;
             
-            // 移動先がグリッド内かチェック
-            if (newX < 0 || newY < 0 || newX >= gameState.gridSize || newY >= gameState.gridSize) {
-                return false;
-            }
+            // 壁・外周に加え、斜めの壁角抜けも禁止する。
+            if (!canStep(gameState.player.x, gameState.player.y, dx, dy)) return false;
             
             // 移動先のタイプに応じた処理
             switch (gameState.grid[newY][newX]) {
@@ -1720,62 +1664,95 @@
             // モンスターの移動
             moveMonsters();
             
-            // 再描画
+            // 敵が動いた後の視界・表示を更新する。
+            updateVisibility();
             renderGrid();
             
             return true;
         }
 
-        // モンスターの移動
+        // 敵の移動は4方向。壁、アイテム、階段、王冠、他の敵は通過できない。
+        function monsterCanEnter(x, y, target) {
+            if (!inBounds(x, y)) return false;
+            const tile = gameState.grid[y][x];
+            return tile === 'empty' || (tile === 'player' && x === target.x && y === target.y);
+        }
+
+        // BFSで現在の通行可能なマスから目標までの最短経路の最初の1歩を求める。
+        function findMonsterStep(monster, target) {
+            const queue = [{ x: monster.x, y: monster.y, first: null }];
+            const visited = new Set([`${monster.x},${monster.y}`]);
+            for (let i = 0; i < queue.length; i++) {
+                const current = queue[i];
+                if (current.x === target.x && current.y === target.y) return current.first;
+                for (const [dx, dy] of cardinalDirections) {
+                    const x = current.x + dx, y = current.y + dy, key = `${x},${y}`;
+                    if (visited.has(key) || !monsterCanEnter(x, y, target)) continue;
+                    visited.add(key);
+                    queue.push({ x, y, first: current.first || { x, y } });
+                }
+            }
+            return null;
+        }
+
+        function forgetPlayer(monster) {
+            monster.aiState = 'wander';
+            monster.lastSeenPlayer = null;
+            monster.searchTurns = 0;
+        }
+
+        function monsterSeesPlayer(monster) {
+            const player = gameState.player;
+            return Math.max(Math.abs(player.x - monster.x), Math.abs(player.y - monster.y)) <= monsterVisionRadius &&
+                hasLineOfSight(monster.x, monster.y, player.x, player.y);
+        }
+
         function moveMonsters() {
             if (gameState.mode !== 'explore') return;
+            const player = gameState.player;
             for (const monster of gameState.monsters) {
-                // 最終ボスは王冠の番人として配置場所を守る。
-                if (monster.isBoss) continue;
-                // 簡単なAI: プレイヤーに近づく
-                const dx = Math.sign(gameState.player.x - monster.x);
-                const dy = Math.sign(gameState.player.y - monster.y);
-                
-                // ランダムに動くか、プレイヤーに向かうか決定
-                if (Math.random() < 0.7) {
-                    // プレイヤーの方向に動く
-                    let newX, newY;
-                    
-                    // 横か縦にランダムに動く
-                    if (Math.random() < 0.5 && dx !== 0) {
-                        newX = monster.x + dx;
-                        newY = monster.y;
-                    } else if (dy !== 0) {
-                        newX = monster.x;
-                        newY = monster.y + dy;
-                    } else {
-                        // プレイヤーと同じ座標の場合は動かない
-                        continue;
-}
-                    
-                    // 移動先がグリッド内かつ空きマスの場合のみ移動
-                    if (
-                        newX > 0 && newY > 0 && 
-                        newX < gameState.gridSize - 1 && newY < gameState.gridSize - 1 &&
-                        gameState.grid[newY][newX] === 'empty'
-                    ) {
-                        // 元の位置を空にする
-                        gameState.grid[monster.y][monster.x] = 'empty';
-                        
-                        // 新しい位置に移動
-                        monster.x = newX;
-                        monster.y = newY;
-                        gameState.grid[newY][newX] = 'monster';
-                        
-                        // プレイヤーの隣に移動した場合
-                        if (
-                            Math.abs(monster.x - gameState.player.x) <= 1 &&
-                            Math.abs(monster.y - gameState.player.y) <= 1
-                        ) {
-                            addMessage(`${monster.name}が接近！`);
-                        }
+                if (monster.isBoss) continue; // 王冠の番人は移動しない
+                let step = null;
+                if (monsterSeesPlayer(monster)) {
+                    if (monster.aiState === 'wander' && gameState.visibilityMap[monster.y][monster.x]) {
+                        addMessage(`${monster.name}がこちらに気づいた！`);
                     }
+                    monster.aiState = 'chase';
+                    monster.lastSeenPlayer = { x: player.x, y: player.y };
+                    monster.searchTurns = monsterMemoryTurns;
+                } else if (monster.lastSeenPlayer && monster.searchTurns > 0) {
+                    monster.aiState = 'search';
+                    monster.searchTurns--;
+                    if (monster.x === monster.lastSeenPlayer.x && monster.y === monster.lastSeenPlayer.y) {
+                        forgetPlayer(monster);
+                    }
+                } else {
+                    forgetPlayer(monster);
                 }
+
+                if (monster.aiState === 'chase' || monster.aiState === 'search') {
+                    // 追跡・捜索時は75%の確率で1歩進む。見失っても現在位置を透視しない。
+                    if (Math.random() < 0.75) step = findMonsterStep(monster, monster.lastSeenPlayer);
+                } else if (Math.random() < 0.35) {
+                    // 未発見・捜索終了後の徘徊。空きマスだけを選ぶ。
+                    const candidates = cardinalDirections.map(([dx, dy]) => ({
+                        x: monster.x + dx, y: monster.y + dy
+                    })).filter(c => inBounds(c.x, c.y) && gameState.grid[c.y][c.x] === 'empty');
+                    if (candidates.length) step = candidates[Math.floor(Math.random() * candidates.length)];
+                }
+
+                if (!step) continue;
+                if (step.x === player.x && step.y === player.y) {
+                    // 敵が接触してきた場合も戦闘開始。接触後は他の敵を動かさない。
+                    addMessage(`${monster.name}が襲いかかってきた！`);
+                    initBattle(monster);
+                    break;
+                }
+                if (gameState.grid[step.y][step.x] !== 'empty') continue;
+                gameState.grid[monster.y][monster.x] = 'empty';
+                monster.x = step.x;
+                monster.y = step.y;
+                gameState.grid[monster.y][monster.x] = 'monster';
             }
         }
 

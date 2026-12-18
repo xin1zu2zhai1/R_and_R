@@ -33,8 +33,8 @@ function shuffle(arr, random) {
 }
 
 // Reachable tiles before unlocking the crown; normal enemies can be defeated.
-// Match the game's eight-direction movement (diagonals are currently allowed).
-function reachable(state) {
+// Phase 4 forbids corner clipping; older input HTML retains its original movement.
+function reachable(state, blockCorners) {
     const seen = new Set([key(state.player)]);
     const queue = [{ x: state.player.x, y: state.player.y }];
     const boss = state.monsters.find(m => m.isBoss);
@@ -42,6 +42,8 @@ function reachable(state) {
         const { x, y } = queue[i];
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
             if (!dx && !dy) continue;
+            if (blockCorners && dx && dy &&
+                (state.grid[y]?.[x + dx] === 'wall' || state.grid[y + dy]?.[x] === 'wall')) continue;
             const next = { x: x + dx, y: y + dy };
             const cell = state.grid[next.y]?.[next.x];
             if (!['empty', 'player', 'monster', 'item'].includes(cell) ||
@@ -67,6 +69,7 @@ function simulate(policy) {
     `);
     const api = game.run('({ initGame, generateFloor, initBattle, playerAttack, pickupItem, showInventory, useItem, closeInventory })');
     const { state, clock } = game;
+    const blockCorners = game.run('typeof canStep === "function"');
     const reached = Array(10).fill(0), passed = Array(10).fill(0);
     let wins = 0, totalBossRounds = 0, winningBossRounds = 0, bossFights = 0, winsHP = 0;
     const bossLevels = [];
@@ -140,7 +143,7 @@ function simulate(policy) {
             }
             const monsters = Array.from(state.monsters);
             const boss = monsters.find(m => m.isBoss);
-            const available = reachable(state);
+            const available = reachable(state, blockCorners);
             const normal = monsters.filter(m => !m.isBoss && available.has(key(m)));
             const selectedMonsters = shuffle(normal, random).slice(0, Math.ceil(normal.length * policy.encounterFraction));
             const items = Array.from(state.items).filter(item => available.has(key(item)));

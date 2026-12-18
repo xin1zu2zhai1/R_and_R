@@ -10,9 +10,14 @@ function createGame(seed, html = defaultHtml) {
     const elements = new Map();
     const createElement = () => {
         const handlers = new Map();
+        const classes = new Set();
         return {
             style: {}, children: [], disabled: false,
-            classList: { add() {}, remove() {} },
+            classList: {
+                add(...names) { names.forEach(name => classes.add(name)); },
+                remove(...names) { names.forEach(name => classes.delete(name)); },
+                contains(name) { return classes.has(name); }
+            },
             addEventListener(type, fn) { handlers.set(type, fn); },
             appendChild(child) { this.children.push(child); },
             querySelector() { return null; },
