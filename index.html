@@ -735,6 +735,7 @@
             items: [],
             currentFloor: 1,
             maxFloor: 10,
+            entrance: null, // 現在のフロアの開始位置
             stairs: { x: 0, y: 0 },
             currentMonster: null,
             isDefending: false
@@ -975,6 +976,8 @@
             };
             
             gameState.currentFloor = 1;
+            gameState.entrance = null;
+            gameState.stairs = { x: 0, y: 0 };
             
             // 可視性マップと記憶マップの初期化
             gameState.visibilityMap = Array(gameState.gridSize).fill().map(() => Array(gameState.gridSize).fill(false));
@@ -1005,8 +1008,30 @@
             messageLog.scrollTop = messageLog.scrollHeight;
         }
 
+        // フロアごとに入口と階段/王冠の位置を決定する。
+        // 直前のフロアと同じ座標を避け、8方向移動でも近すぎない位置を選ぶ。
+        function selectFloorEndpoints() {
+            const cells = [];
+            for (let y = 1; y < gameState.gridSize - 1; y++) {
+                for (let x = 1; x < gameState.gridSize - 1; x++) {
+                    cells.push({ x, y });
+                }
+            }
+
+            const samePosition = (a, b) => b && a.x === b.x && a.y === b.y;
+            const pick = candidates => candidates[Math.floor(Math.random() * candidates.length)];
+            const minDistance = Math.floor((gameState.gridSize - 2) / 2);
+            const starts = cells.filter(cell => !samePosition(cell, gameState.entrance));
+            const start = pick(starts);
+            const exits = cells.filter(cell =>
+                !samePosition(cell, gameState.stairs) &&
+                Math.max(Math.abs(cell.x - start.x), Math.abs(cell.y - start.y)) >= minDistance
+            );
+            return { start, end: pick(exits) };
+        }
+
         // グリッドを生成（経路確保版）
-        function generateGrid() {
+        function generateGrid(start, end) {
             gameState.grid = [];
             gameState.visibilityMap = [];
             gameState.memoryMap = [];
@@ -1033,15 +1058,11 @@
                 gameState.memoryMap.push(memRow);
             }
             
-            // プレイヤーの初期位置（左上の安全な場所）
-            const startX = 1;
-            const startY = 1;
+            // プレイヤーの初期位置・階段/王冠の位置
+            const { x: startX, y: startY } = start;
+            const { x: endX, y: endY } = end;
             gameState.player.x = startX;
             gameState.player.y = startY;
-            
-            // 階段の配置（右下エリア）
-            const endX = gameState.gridSize - 2;
-            const endY = gameState.gridSize - 2;
             
             // 最終フロアの場合は王冠を配置
             const symbol = gameState.currentFloor === gameState.maxFloor ? 'crown' : 'stairs';
@@ -1052,6 +1073,7 @@
             
             // 経路以外の場所にランダムに壁を配置
             addRandomWalls();
+            clearPathMarkers(); // 壁の配置後に確保した経路を通行可能なマスに戻す
             
             // プレイヤーと階段(王冠)を配置
             gameState.grid[startY][startX] = 'player';
@@ -1069,6 +1091,7 @@
             // 単純な経路生成（水平→垂直移動）
             let currentX = startX;
             let currentY = startY;
+            gameState.grid[startY][startX] = 'path';
             
             // 水平方向に移動（横移動を先に行う）
             while (currentX !== endX) {
@@ -1086,7 +1109,10 @@
             
             // フロアレベルに応じて経路をさらに複雑にする
             addComplexity(startX, startY, endX, endY, gameState.currentFloor);
-            
+        }
+
+        // 壁の配置が終わるまで経路マーカーを保持する
+        function clearPathMarkers() {
             // 'path'を'empty'に変換
             for (let y = 0; y < gameState.gridSize; y++) {
                 for (let x = 0; x < gameState.gridSize; x++) {
@@ -1189,33 +1215,6 @@
                         // 壁の場合は空きマスに変更
                         if (gameState.grid[y][x] === 'wall') {
                             gameState.grid[y][x] = 'empty';
-                        }
-                    }
-                }
-            }
-        }
-
-        // 階段の配置
-        function placeStairs() {
-            const x = gameState.gridSize - 2;
-            const y = gameState.gridSize - 2;
-            
-            // 最終フロアの場合は王冠を配置
-            const symbol = gameState.currentFloor === gameState.maxFloor ? 'crown' : 'stairs';
-            
-            if (gameState.grid[y][x] === 'empty') {
-                gameState.grid[y][x] = symbol;
-                gameState.stairs = { x, y };
-            } else {
-                // 階段/王冠の位置が埋まっている場合は周辺を探す
-                for (let i = x - 2; i <= x; i++) {
-                    for (let j = y - 2; j <= y; j++) {
-                        if (i > 0 && j > 0 && i < gameState.gridSize - 1 && j < gameState.gridSize - 1) {
-                            if (gameState.grid[j][i] === 'empty') {
-                                gameState.grid[j][i] = symbol;
-                                gameState.stairs = { x: i, y: j };
-                                return;
-                            }
                         }
                     }
                 }
@@ -1370,7 +1369,7 @@
         }
 
         // シンプルなグリッドを生成（確実に経路が存在する）
-        function generateSimpleGrid() {
+        function generateSimpleGrid(start, end) {
             gameState.grid = [];
             gameState.visibilityMap = [];
             gameState.memoryMap = [];
@@ -1405,14 +1404,16 @@
                 }
             }
             
-            // プレイヤーの配置
-            gameState.player.x = 1;
-            gameState.player.y = 1;
-            gameState.grid[gameState.player.y][gameState.player.x] = 'player';
-            
+            // 通常生成と同じランダムな入口・出口を使用し、十字の壁にも経路を確保
+            gameState.player.x = start.x;
+            gameState.player.y = start.y;
+            const { x: endX, y: endY } = end;
+            ensurePath(start.x, start.y, endX, endY);
+            clearPathMarkers();
+            clearAreaAroundPlayer();
+            gameState.grid[start.y][start.x] = 'player';
+
             // 階段/王冠の配置
-            const endX = gameState.gridSize - 2;
-            const endY = gameState.gridSize - 2;
             const symbol = gameState.currentFloor === gameState.maxFloor ? 'crown' : 'stairs';
             gameState.grid[endY][endX] = symbol;
             gameState.stairs = { x: endX, y: endY };
@@ -1426,21 +1427,25 @@
 
         // フロア生成関数の拡張（経路検証を追加）
         function generateFloor() {
+            // 再生成や予備マップでも同じ入口・出口を使用する
+            const { start, end } = selectFloorEndpoints();
             let pathExists = false;
             let attempts = 0;
             const maxAttempts = 5; // 最大試行回数
             
             while (!pathExists && attempts < maxAttempts) {
-                generateGrid();
+                generateGrid(start, end);
                 pathExists = validatePath();
                 attempts++;
             }
             
             // 全ての試行で経路が作成できなかった場合、確実に経路が存在するシンプルなマップを生成
             if (!pathExists) {
-                generateSimpleGrid();
+                generateSimpleGrid(start, end);
             }
             
+            gameState.entrance = start;
+            updatePlayerStats(); // 階層表示も即時更新
             updateVisibility(); // 可視性を更新
             renderGrid();
             addMessage(`フロア ${gameState.currentFloor} に入りました。`);
