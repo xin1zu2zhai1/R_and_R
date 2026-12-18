@@ -1189,54 +1189,83 @@
             gameState.roomConnections = [];
         }
 
-        function anchorRoom(point) {
-            const max = gameState.gridSize - 4;
-            return {
-                x: Math.max(1, Math.min(max, point.x - 1)),
-                y: Math.max(1, Math.min(max, point.y - 1)),
-                width: 3, height: 3
-            };
-        }
-
-        function roomFits(room, others) {
-            if (room.x < 1 || room.y < 1 || room.x + room.width >= gameState.gridSize ||
-                room.y + room.height >= gameState.gridSize) return false;
-            // 部屋同士を接触させず、少なくとも1マスの壁を残す。
-            return others.every(other =>
-                room.x + room.width < other.x || other.x + other.width < room.x ||
-                room.y + room.height < other.y || other.y + other.height < room.y
-            );
-        }
-
-        function roomCenter(room) {
-            return { x: room.x + Math.floor(room.width / 2), y: room.y + Math.floor(room.height / 2) };
-        }
-
-        function chooseRoomCandidates(rooms) {
-            const candidates = [];
-            for (let y = 1; y <= gameState.gridSize - 4; y++) {
-                for (let x = 1; x <= gameState.gridSize - 4; x++) {
-                    const candidate = { x, y, width: 3, height: 3 };
-                    if (roomFits(candidate, rooms)) candidates.push(candidate);
+        // 内周13マスに幅2〜3、間隔1以上の4区画を配置する。
+        // 座標抽選済みの入口・出口を両方含められる区画列の中から選ぶ。
+        const roomBandCache = new Map();
+        function chooseRoomBands(a, b, simple) {
+            const n = gameState.gridSize;
+            if (!roomBandCache.has(n)) {
+                const layouts = [];
+                function enumerate(next, bands) {
+                    if (bands.length === 4) {
+                        layouts.push(bands);
+                        return;
+                    }
+                    const remaining = 3 - bands.length;
+                    for (let pos = next; pos < n - 1; pos++) {
+                        for (const size of [2, 3]) {
+                            if (pos + size - 1 + remaining * 3 >= n - 1) continue;
+                            enumerate(pos + size + 1, [...bands, { pos, size }]);
+                        }
+                    }
                 }
+                enumerate(1, []);
+                roomBandCache.set(n, layouts);
             }
-            return candidates;
+            const covers = (bands, coord) => bands.some(band =>
+                band.pos <= coord && coord < band.pos + band.size);
+            const candidates = roomBandCache.get(n).filter(bands => covers(bands, a) && covers(bands, b));
+            return simple ? candidates[0] : candidates[Math.floor(Math.random() * candidates.length)];
         }
 
-        function enlargeRoom(index, rooms) {
-            const room = rooms[index];
-            const others = rooms.filter((_, i) => i !== index);
-            const candidates = [];
-            if (room.width < 5) {
-                candidates.push({ ...room, x: room.x - 1, width: room.width + 1 });
-                candidates.push({ ...room, width: room.width + 1 });
+        function roomTargetCount() {
+            return gameState.currentFloor >= 6 ? 15 : 8;
+        }
+
+        // 4×4の区画格子から、入口・出口を含む連結した8/15部屋を選ぶ。
+        // 座標を区画に固定せず、区画の位置と幅そのものも毎階変える。
+        function chooseCompactRooms(start, end, simple) {
+            const columns = chooseRoomBands(start.x, end.x, simple);
+            const rows = chooseRoomBands(start.y, end.y, simple);
+            const slots = rows.flatMap((row, r) => columns.map((column, c) => ({
+                x: column.pos, y: row.pos, width: column.size, height: row.size,
+                row: r, col: c
+            })));
+            const slotAt = point => slots.find(slot =>
+                point.x >= slot.x && point.x < slot.x + slot.width &&
+                point.y >= slot.y && point.y < slot.y + slot.height);
+            const first = slotAt(start), last = slotAt(end);
+            const pick = options => simple ? options[0] : options[Math.floor(Math.random() * options.length)];
+            const neighbors = slot => slots.filter(other =>
+                Math.abs(slot.row - other.row) + Math.abs(slot.col - other.col) === 1);
+            const distance = (a, b) => Math.abs(a.row - b.row) + Math.abs(a.col - b.col);
+            const chosen = new Set([first, last]);
+            let slot = first;
+            while (slot !== last) {
+                slot = pick(neighbors(slot).filter(next => distance(next, last) < distance(slot, last)));
+                chosen.add(slot);
             }
-            if (room.height < 5) {
-                candidates.push({ ...room, y: room.y - 1, height: room.height + 1 });
-                candidates.push({ ...room, height: room.height + 1 });
+            const target = roomTargetCount();
+            // 序盤も必ず迂回路の候補が残るよう、入口・出口を結ぶ経路と
+            // 重なる2×2の区画を選ぶ（最長経路7部屋でも8部屋以内に収まる）。
+            if (target === 8) {
+                const squares = [];
+                for (let r = 0; r < 3; r++) {
+                    for (let c = 0; c < 3; c++) {
+                        const square = slots.filter(s => s.row >= r && s.row <= r + 1 &&
+                            s.col >= c && s.col <= c + 1);
+                        if (square.some(s => chosen.has(s)) && new Set([...chosen, ...square]).size <= target) {
+                            squares.push(square);
+                        }
+                    }
+                }
+                for (const s of pick(squares)) chosen.add(s);
             }
-            const available = candidates.filter(candidate => roomFits(candidate, others));
-            if (available.length) rooms[index] = available[Math.floor(Math.random() * available.length)];
+            while (chosen.size < target) {
+                const frontier = slots.filter(s => !chosen.has(s) && neighbors(s).some(n => chosen.has(n)));
+                chosen.add(pick(frontier));
+            }
+            return [...chosen];
         }
 
         function carveRoom(room) {
@@ -1245,24 +1274,33 @@
             }
         }
 
-        // L字の幅1マスの通路候補。端点は必ず部屋の内部。
-        function corridorPath(from, to, horizontalFirst) {
-            let { x, y } = from;
-            const cells = [{ x, y }];
-            const stepX = () => {
-                while (x !== to.x) {
-                    x += Math.sign(to.x - x);
-                    cells.push({ x, y });
-                }
-            };
-            const stepY = () => {
-                while (y !== to.y) {
-                    y += Math.sign(to.y - y);
-                    cells.push({ x, y });
-                }
-            };
-            if (horizontalFirst) { stepX(); stepY(); }
-            else { stepY(); stepX(); }
+        // 隣接区画の向かい合う壁を1マス幅の直線通路で結ぶ。
+        // 階段/王冠のマスを出入口に使わないので、そのマスが通行を遮らない。
+        function corridorPath(from, to, end, simple) {
+            const horizontal = from.row === to.row;
+            const origin = horizontal ? from.y : from.x;
+            const size = horizontal ? from.height : from.width;
+            const choices = Array.from({ length: size }, (_, i) => origin + i)
+                .filter(coord => {
+                    const doorOnEnd = room => end.x >= room.x && end.x < room.x + room.width &&
+                        end.y >= room.y && end.y < room.y + room.height &&
+                        coord === (horizontal ? end.y : end.x);
+                    return !doorOnEnd(from) && !doorOnEnd(to);
+                });
+            const coord = simple ? choices[0] : choices[Math.floor(Math.random() * choices.length)];
+            const forward = horizontal ? from.x < to.x : from.y < to.y;
+            let n = horizontal
+                ? (forward ? from.x + from.width - 1 : from.x)
+                : (forward ? from.y + from.height - 1 : from.y);
+            const last = horizontal
+                ? (forward ? to.x : to.x + to.width - 1)
+                : (forward ? to.y : to.y + to.height - 1);
+            const cells = [];
+            while (true) {
+                cells.push(horizontal ? { x: n, y: coord } : { x: coord, y: n });
+                if (n === last) break;
+                n += forward ? 1 : -1;
+            }
             return cells;
         }
 
@@ -1271,72 +1309,45 @@
             gameState.roomConnections.push({ from, to, extra, cells });
         }
 
-        function connectRooms(rooms, simple) {
-            // 最短距離に近い部屋同士を順次接続し、連結な木を作る（Prim法）。
-            const centers = rooms.map(roomCenter);
-            const connected = new Set([0]);
-            const usedPairs = new Set();
-            const pairKey = (a, b) => `${Math.min(a, b)},${Math.max(a, b)}`;
-            while (connected.size < rooms.length) {
-                let shortest = Infinity, choices = [];
-                for (const from of connected) {
-                    for (let to = 0; to < rooms.length; to++) {
-                        if (connected.has(to)) continue;
-                        const a = centers[from], b = centers[to];
-                        const distance = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
-                        if (distance < shortest) { shortest = distance; choices = []; }
-                        if (distance === shortest) choices.push({ from, to });
-                    }
+        function connectRooms(rooms, end, simple) {
+            // 隣接区画同士の短い通路をPrim法で連結し、未使用の辺を迂回路にする。
+            const edges = [];
+            for (let from = 0; from < rooms.length; from++) {
+                for (let to = from + 1; to < rooms.length; to++) {
+                    const a = rooms[from], b = rooms[to];
+                    if (Math.abs(a.row - b.row) + Math.abs(a.col - b.col) !== 1) continue;
+                    edges.push({ from, to, cells: corridorPath(a, b, end, simple) });
                 }
-                const { from, to } = simple ? choices[0] : choices[Math.floor(Math.random() * choices.length)];
-                const horizontalFirst = simple || Math.random() < 0.5;
-                carveConnection(from, to, corridorPath(centers[from], centers[to], horizontalFirst));
-                connected.add(to);
-                usedPairs.add(pairKey(from, to));
             }
+            const connected = new Set([0]);
+            const remaining = [...edges];
+            const pick = options => simple ? options[0] : options[Math.floor(Math.random() * options.length)];
+            const carve = (edge, extra = false) => {
+                carveConnection(edge.from, edge.to, edge.cells, extra);
+                remaining.splice(remaining.indexOf(edge), 1);
+            };
+            while (connected.size < rooms.length) {
+                const candidates = remaining.filter(e => connected.has(e.from) !== connected.has(e.to));
+                const shortest = Math.min(...candidates.map(e => e.cells.length));
+                const edge = pick(candidates.filter(e => e.cells.length === shortest));
+                connected.add(edge.from);
+                connected.add(edge.to);
+                carve(edge);
+            }
+            // 予備生成でも同数の部屋を使う。通常生成では迂回路を追加する。
             if (simple) return;
-            // 追加通路は既存の通路と完全に重ならないものに限定し、迂回路を作る。
             const extraCount = gameState.currentFloor >= 6 ? 2 : 1;
-            for (let i = 0; i < extraCount; i++) {
-                const candidates = [];
-                for (let from = 0; from < rooms.length; from++) {
-                    for (let to = from + 1; to < rooms.length; to++) {
-                        if (usedPairs.has(pairKey(from, to))) continue;
-                        for (const horizontalFirst of [true, false]) {
-                            const cells = corridorPath(centers[from], centers[to], horizontalFirst);
-                            if (cells.some(c => gameState.grid[c.y][c.x] === 'wall')) {
-                                candidates.push({ from, to, cells });
-                            }
-                        }
-                    }
-                }
-                if (!candidates.length) break;
-                const { from, to, cells } = candidates[Math.floor(Math.random() * candidates.length)];
-                carveConnection(from, to, cells, true);
-                usedPairs.add(pairKey(from, to));
+            for (let i = 0; i < extraCount && remaining.length; i++) {
+                carve(pick(remaining), true);
             }
         }
 
         function buildDungeonLayout(start, end, simple = false) {
             resetDungeonGrid();
-            // 入口・出口の両側に最低3×3の部屋を確保。距離6以上なので接触しない。
-            const rooms = [anchorRoom(start), anchorRoom(end)];
-            const targetRooms = simple ? 4 : (gameState.currentFloor >= 6 ? 5 : 4);
-            while (rooms.length < targetRooms) {
-                const candidates = chooseRoomCandidates(rooms);
-                if (!candidates.length) break;
-                rooms.push(simple ? candidates[0] : candidates[Math.floor(Math.random() * candidates.length)]);
-            }
-            // 追加の部屋を確保したあと、部屋をランダムに最大5×5まで拡張する。
-            if (!simple) {
-                for (let i = 0; i < rooms.length; i++) {
-                    const expansions = 1 + Math.floor(Math.random() * 4);
-                    for (let j = 0; j < expansions; j++) enlargeRoom(i, rooms);
-                }
-            }
+            const rooms = chooseCompactRooms(start, end, simple);
             gameState.rooms = rooms;
             rooms.forEach(carveRoom);
-            connectRooms(rooms, simple);
+            connectRooms(rooms, end, simple);
             gameState.player.x = start.x;
             gameState.player.y = start.y;
             gameState.stairs = { ...end };

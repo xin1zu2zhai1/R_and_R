@@ -29,13 +29,13 @@ function verifyFloor(game, previous) {
     }
     // Check room geometry and corridor connectivity independently of validatePath().
     const { rooms, roomConnections } = state;
-    assert(rooms.length >= 4 && rooms.length <= 5);
+    assert.equal(rooms.length, currentFloor >= 6 ? 15 : 8);
     const contains = (room, point) => point.x >= room.x && point.x < room.x + room.width &&
         point.y >= room.y && point.y < room.y + room.height;
     assert(contains(rooms[0], entrance));
     assert(contains(rooms[1], stairs));
     for (const [i, room] of rooms.entries()) {
-        assert(room.width >= 3 && room.width <= 5 && room.height >= 3 && room.height <= 5);
+        assert(room.width >= 2 && room.width <= 3 && room.height >= 2 && room.height <= 3);
         assert(room.x >= 1 && room.y >= 1 && room.x + room.width < gridSize && room.y + room.height < gridSize);
         for (const other of rooms.slice(i + 1)) {
             assert(room.x + room.width < other.x || other.x + other.width < room.x ||
@@ -49,7 +49,13 @@ function verifyFloor(game, previous) {
     for (const connection of roomConnections) {
         assert(contains(rooms[connection.from], connection.cells[0]));
         assert(contains(rooms[connection.to], connection.cells.at(-1)));
+        assert(Math.abs(rooms[connection.from].row - rooms[connection.to].row) +
+            Math.abs(rooms[connection.from].col - rooms[connection.to].col) === 1);
+        assert(connection.cells.every(c => c.x === connection.cells[0].x) ||
+            connection.cells.every(c => c.y === connection.cells[0].y));
         for (const [i, cell] of connection.cells.entries()) {
+            assert.notEqual(key(cell), key(stairs), 'Corridor doors must not use the exit tile');
+            assert(!rooms.some((r, index) => index !== connection.from && index !== connection.to && contains(r, cell)));
             assert.notEqual(grid[cell.y][cell.x], 'wall');
             if (i) {
                 const previous = connection.cells[i - 1];
@@ -107,6 +113,26 @@ function verifyFloor(game, previous) {
     assert.equal(Number(document.getElementById('current-floor').textContent), currentFloor);
     return { start: key(entrance), end: key(stairs) };
 }
+
+test('Every pair of interior coordinates can be included in the compact room bands', () => {
+    const game = createGame(8031);
+    for (let a = 1; a <= 13; a++) {
+        for (let b = 1; b <= 13; b++) {
+            for (const simple of [false, true]) {
+                const bands = game.run(`chooseRoomBands(${a},${b},${simple})`);
+                assert.equal(bands.length, 4);
+                for (const coord of [a, b]) {
+                    assert(bands.some(({ pos, size }) => coord >= pos && coord < pos + size));
+                }
+                for (const [i, band] of bands.entries()) {
+                    assert(band.size >= 2 && band.size <= 3);
+                    assert(band.pos >= 1 && band.pos + band.size <= 14);
+                    if (i) assert(bands[i-1].pos + bands[i-1].size < band.pos);
+                }
+            }
+        }
+    }
+});
 
 test('100 seeded 10-floor games: random, distinct and reachable endpoints', () => {
     const game = createGame(123456);
