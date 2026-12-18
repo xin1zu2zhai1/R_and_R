@@ -28,6 +28,10 @@ const gameState = {
     player: createPlayer(),
     monsters: [],
     items: [],
+    traps: [],
+    secretRoom: null,
+    floorEvent: null,
+    runStats: null,
     currentFloor: 1,
     maxFloor: 10,
     entrance: null, // 現在のフロアの開始位置
@@ -36,6 +40,7 @@ const gameState = {
     isDefending: false,
     mode: 'explore', // explore / inventory / battle / dead / won
     battlePhase: null,
+    combatTactics: null, // 戦闘中のみ。セーブ対象外
     bossDefeated: false
 };
 
@@ -47,7 +52,10 @@ const monsterTypes = [
     { name: "スケルトン", baseHp: 15, baseAttack: 7, baseDefense: 2, symbol: "K" },
     { name: "ゾンビ", baseHp: 22, baseAttack: 5, baseDefense: 4, symbol: "Z" },
     { name: "バンパイア", baseHp: 25, baseAttack: 8, baseDefense: 3, symbol: "V" },
-    { name: "レヴナント", baseHp: 88, baseAttack: 21, baseDefense: 10, symbol: "R" } // 最終ボスは階層補正なし
+    { name: "レヴナント", baseHp: 88, baseAttack: 21, baseDefense: 10, symbol: "R" }, // 最終ボスは階層補正なし
+    { name:"骸骨の隊長",baseHp:23,baseAttack:8,baseDefense:3,symbol:"M" },
+    { name:"血の司祭",baseHp:36,baseAttack:12,baseDefense:5,symbol:"N" },
+    { name:"黒鉄の番人",baseHp:48,baseAttack:15,baseDefense:7,symbol:"Q" }
 ];
 
 // アイテムの種類

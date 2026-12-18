@@ -250,6 +250,7 @@
             border-radius: 5px;
             max-width: 400px;
             width: 80%;
+            box-sizing: border-box;
             max-height: 80vh;
             overflow-y: auto;
         }
@@ -313,6 +314,9 @@
             border-radius: 5px;
             max-width: 500px;
             width: 90%;
+            max-height: calc(100vh - 24px);
+            box-sizing: border-box;
+            overflow-y: auto;
             border: 1px solid #555;
         }
         
@@ -495,6 +499,9 @@
             border-radius: 10px;
             max-width: 400px;
             width: 80%;
+            max-height: calc(100vh - 24px);
+            overflow-y: auto;
+            box-sizing: border-box;
             text-align: center;
             border: 2px solid #555;
             box-shadow: 0 0 20px rgba(0,0,0,0.8);
@@ -561,6 +568,18 @@
         }
         .save-actions .modal-btn { margin: 0; }
         .save-status { text-align: center; min-height: 1.2em; font-size: 0.85rem; color: #ddd; }
+        .secret-clue { color:#f1cd80 !important; font-weight:bold; }
+        .floor-event { color:#94e0a9; font-weight:bold; }
+        .mid-boss { outline:2px solid #d3a2ff; outline-offset:-2px; }
+        #battle-items { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:.6rem 0; font-size:.85rem; }
+        #battle-items .battle-item { white-space:normal; max-width:100%; }
+        #battle-items .battle-item:disabled { opacity:.45; cursor:not-allowed; }
+        #score-history { font-size:.85rem; line-height:1.6; }
+        .trap { color: #ff9a53; font-weight: bold; }
+        #floor-theme { font-size: .85em; color: #d8c6a2; }
+        .battle-tactics { padding: .55rem .75rem; margin: .5rem 0; border: 1px solid #c39958; background: #30251b; border-radius: 4px; font-size: .9rem; line-height: 1.45; }
+        #battle-intent { color: #ffe5a3; font-weight: bold; margin: 0 0 .3rem; }
+        #battle-effects { color: #e9d5ff; margin: 0; }
     </style>
 </head>
 <body>
@@ -575,12 +594,12 @@
             <div class="status-box attack">攻撃: <span id="player-attack">5</span></div>
             <div class="status-box defense">防御: <span id="player-defense">2</span></div>
             <div class="status-box level">Lv: <span id="player-level">1</span>　EXP: <span id="player-xp">0</span>/<span id="player-next-xp">8</span></div>
-            <div class="status-box floor">階層: <span id="current-floor">1</span></div>
+            <div class="status-box floor">階層: <span id="current-floor">1</span> <span id="floor-theme">外縁の廃墟</span></div>
         </div>
         
         <div class="game-info">
-            <div>自分: @　壁: #　敵: S/G/O/K/Z/V/R　物: H/W/A　階段: &gt;　王冠: C</div>
-            <div>?: 未探索　薄い表示: 探索済み　敵の橙枠: 警戒中</div>
+            <div>自分: @　壁: #　敵: S/G/O/K/Z/V/R　物: H/W/A/P　宝箱: B　罠: !　階段: &gt;　王冠: C</div>
+            <div>?: 未探索　薄い表示: 探索済み　敵の橙枠: 警戒中　中ボス: M/N/Q　≋: 隠し通路（隣でP）　F/T/L: 階層イベント</div>
         </div>
         
         <!-- マップとメッセージログを横並びにする -->
@@ -612,10 +631,12 @@
         
         <button class="inventory-btn" id="inventory-btn">インベントリ [I]</button>
         <div class="save-actions">
+            <button type="button" class="modal-btn" id="search-btn">調べる [P]</button>
             <button type="button" class="modal-btn" id="save-btn">セーブ</button>
             <button type="button" class="modal-btn" id="load-btn">ロード</button>
         </div>
-        <p id="save-status" class="save-status" role="status"></p>
+        <details><summary>クリア成績（直近・上位10件）</summary><div id="score-history"></div></details>
+            <p id="save-status" class="save-status" role="status"></p>
     </div>
     
     <div class="modal" id="death-modal">
@@ -636,6 +657,7 @@
             <p>到達階層: <span id="win-floor">0</span></p>
             <button class="modal-btn" id="win-restart-btn">最初から遊ぶ</button>
             <button type="button" class="modal-btn" id="win-load-btn">保存から再開</button>
+            <h3 id="win-score"></h3><p id="win-stats"></p><p id="score-status"></p>
             <p id="win-save-status" class="save-status" role="status"></p>
         </div>
     </div>
@@ -670,6 +692,10 @@
                 </div>
             </div>
             
+            <div class="battle-tactics" aria-live="polite">
+                <p id="battle-intent"></p>
+                <p id="battle-effects"></p>
+            </div>
             <div class="battle-log" id="battle-log"></div>
             
             <div class="battle-actions">
@@ -678,6 +704,7 @@
                 <button class="battle-btn" id="flee-btn">逃げる [R]</button>
             </div>
             
+            <div id="battle-items" aria-label="戦闘中の道具"></div>
             <div class="battle-hint">
                 <p>ショートカット: F=攻撃 | G=防御 | R=逃走</p>
                 <p id="battle-status" aria-live="polite"></p>
@@ -688,10 +715,12 @@
     </div>
 
     <script src="js/core.js"></script>
+    <script src="js/adventure.js"></script>
     <script src="js/ui.js"></script>
     <script src="js/dungeon.js"></script>
     <script src="js/exploration.js"></script>
     <script src="js/inventory.js"></script>
+    <script src="js/tactics.js"></script>
     <script src="js/combat.js"></script>
     <script src="js/save.js"></script>
     <script src="js/main.js"></script>
