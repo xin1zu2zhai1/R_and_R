@@ -42,6 +42,17 @@ function verifyFloor(game, previous) {
     const bosses = state.monsters.filter(m => m.symbol === 'R' || m.isBoss);
     assert.equal(bosses.length, currentFloor === maxFloor ? 1 : 0);
     assert.equal(state.bossDefeated, false);
+    const blocked = new Set([key(stairs), ...bosses.map(key)]);
+    for (const entity of [...state.items, ...state.monsters.filter(m => !m.isBoss)]) {
+        assert(findPath(grid, entrance, entity, blocked), 'Resources and regular enemies must be reachable before the crown');
+    }
+    assert(state.items.some(i => i.type === 'heal'), 'Every generated floor must have a recovery item');
+    if (currentFloor === 1 || currentFloor === 2) {
+        const name = currentFloor === 1 ? '短剣' : '革の鎧';
+        assert(state.items.some(i => i.name === name &&
+            Math.max(Math.abs(i.x - entrance.x), Math.abs(i.y - entrance.y)) <= 1),
+            'Starter equipment must spawn near the entrance');
+    }
     if (bosses.length) {
         const boss = bosses[0];
         assert.equal(boss.symbol, 'R');

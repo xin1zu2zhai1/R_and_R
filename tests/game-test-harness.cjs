@@ -2,11 +2,11 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const vm = require('node:vm');
 
-const script = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
-    .match(/<script>([\s\S]*?)<\/script>/)[1];
+const defaultHtml = readFileSync(join(__dirname, '..', 'index.html'), 'utf8');
 
 // Run the actual game script with a minimal DOM, deterministic RNG and fake clock.
-function createGame(seed) {
+function createGame(seed, html = defaultHtml) {
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
     const elements = new Map();
     const createElement = () => {
         const handlers = new Map();
@@ -66,6 +66,7 @@ function createGame(seed) {
     vm.runInContext(script, context);
     return {
         context, document, clock,
+        resetRandom(nextSeed) { seed = nextSeed >>> 0; },
         state: vm.runInContext('gameState', context),
         run: code => vm.runInContext(code, context),
         keydown(key, repeat = false) {

@@ -116,7 +116,9 @@ test('Lethal attack cannot be queued repeatedly, and rewards are applied exactly
     game.run(`
         Math.random = () => 0;
         let rewardsCalls = 0;
-        getMonsterRewards = () => { rewardsCalls++; return { hp: 3, attack: 2, defense: 1 }; };
+        const originalRewards = getMonsterRewards;
+        getMonsterRewards = monster => { rewardsCalls++; return originalRewards(monster); };
+        gameState.player.xp = xpForNextLevel(1) - 1;
     `);
     game.click('attack-btn');
     assert.equal(monster.hp, 0);
@@ -125,10 +127,12 @@ test('Lethal attack cannot be queued repeatedly, and rewards are applied exactly
     assert.equal(game.clock.pending(), 1);
     game.clock.advance(600);
     assert.equal(game.run('rewardsCalls'), 1);
-    assert.equal(game.state.player.hp, 20);
-    assert.equal(game.state.player.maxHp, 23);
-    assert.equal(game.state.player.attack, 7);
+    assert.equal(game.state.player.hp, 24);
+    assert.equal(game.state.player.maxHp, 24);
+    assert.equal(game.state.player.attack, 6);
     assert.equal(game.state.player.defense, 3);
+    assert.equal(game.state.player.level, 2);
+    assert.equal(game.state.player.xp, 1 + monster.type);
     assert.equal(game.state.grid[monster.y][monster.x], 'empty');
     assert(!game.state.monsters.includes(monster));
     assert.equal(game.state.bossDefeated, false, 'regular enemies must not unlock the crown');
@@ -142,7 +146,7 @@ test('Lethal attack cannot be queued repeatedly, and rewards are applied exactly
     assert.equal(game.state.mode, 'explore');
     assert.equal(game.state.currentMonster, null);
     assert.equal(game.run('rewardsCalls'), 1);
-    assert.equal(game.state.player.hp, 20);
+    assert.equal(game.state.player.hp, 24);
 });
 
 test('Successful escape closes the battle once and preserves enemy damage on re-encounter', () => {
@@ -232,9 +236,9 @@ test('Stationary boss guards the crown; only defeating it and reaching the crown
     const { state } = game;
     const boss = state.monsters.find(m => m.isBoss);
     assert.equal(boss.symbol, 'R');
-    assert.equal(boss.hp, 98);
-    assert.equal(boss.attack, 28);
-    assert.equal(boss.defense, 14);
+    assert.equal(boss.hp, 88);
+    assert.equal(boss.attack, 21);
+    assert.equal(boss.defense, 10);
     assert.equal(state.monsters.filter(m => m.isBoss).length, 1);
     for (const entity of [...state.monsters.filter(m => m !== boss), ...state.items]) {
         state.grid[entity.y][entity.x] = 'empty';
