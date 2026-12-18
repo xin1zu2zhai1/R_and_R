@@ -256,6 +256,32 @@ function getMonsterTypeFromSymbol(symbol) {
     }
 }
 
+// 戦闘の状態・予告はテキストで明示する（色だけに依存しない）。
+function updateBattleHealth() {
+    battlePlayerHpEl.textContent = gameState.player.hp;
+    playerHpEl.textContent = gameState.player.hp;
+    if (gameState.currentMonster) battleMonsterHpEl.textContent = gameState.currentMonster.hp;
+}
+
+function updateBattleTactics() {
+    const tactics = gameState.combatTactics;
+    const intentEl = document.getElementById('battle-intent');
+    const effectsEl = document.getElementById('battle-effects');
+    if (!tactics || !gameState.currentMonster) {
+        intentEl.textContent = '';
+        effectsEl.textContent = '';
+        return;
+    }
+    const intent = tactics.intent;
+    intentEl.textContent = intent.special
+        ? `⚠ 次の敵行動：${intent.name}（${intent.description}）／防御が有効`
+        : '次の敵行動：通常攻撃';
+    const statuses = Object.entries(tactics.statuses).filter(([, turns]) => turns > 0)
+        .map(([status, turns]) => `${statusNames[status]}：残り${turns}ターン`);
+    if (tactics.riposte) statuses.push('反撃準備：次の命中攻撃+5');
+    effectsEl.textContent = statuses.length ? statuses.join(' ／ ') : '状態異常なし';
+}
+
 // プレイヤーのステータス更新
 function updatePlayerStats() {
     playerHpEl.textContent = gameState.player.hp;
@@ -266,6 +292,13 @@ function updatePlayerStats() {
     playerXpEl.textContent = gameState.player.xp;
     playerNextXpEl.textContent = xpForNextLevel(gameState.player.level);
     currentFloorEl.textContent = gameState.currentFloor;
+    const themes = [
+        ['外縁の廃墟', '#776951'], ['骨の回廊', '#8b9298'],
+        ['地下墓所', '#6e9b82'], ['呪われた聖堂', '#9f79ad'], ['王の霊廟', '#ca9e53']
+    ];
+    const [theme, color] = themes[Math.floor((gameState.currentFloor-1)/2)];
+    document.getElementById('floor-theme').textContent = theme;
+    gameGrid.style.borderColor = color;
 }
 
 // メッセージログにメッセージを追加
@@ -287,6 +320,11 @@ function renderKnownTile(cell, tile) {
         case 'stairs':
             cell.classList.add('stairs');
             cell.textContent = '>';
+            break;
+        case 'trap':
+            cell.classList.add('trap');
+            cell.textContent = '!';
+            cell.title = '罠：迂回可能';
             break;
         case 'crown':
             cell.classList.add('crown');

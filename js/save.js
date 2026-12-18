@@ -3,7 +3,7 @@ const saveKey = 'ruins-and-revenant.save';
 const saveVersion = 1;
 const savedFields = [
     'grid', 'memoryMap', 'rooms', 'roomConnections', 'player', 'monsters',
-    'items', 'currentFloor', 'entrance', 'stairs', 'bossDefeated'
+    'items', 'traps', 'currentFloor', 'entrance', 'stairs', 'bossDefeated'
 ];
 
 function saveFeedback(message) {
@@ -41,7 +41,7 @@ function validateSave(snapshot) {
     const tile = p => s.grid[p.y][p.x];
     check(integer(s.currentFloor, 1, maxFloor) && typeof s.bossDefeated === 'boolean');
     check(matrix(s.grid, ['wall','empty','player','monster','item','stairs','crown']));
-    check(matrix(s.memoryMap, [null,'wall','empty','stairs','crown','item:H','item:W','item:A']));
+    check(matrix(s.memoryMap, [null,'wall','empty','stairs','crown','item:H','item:W','item:A','item:B','trap']));
     for (let i = 0; i < n; i++) {
         check(s.grid[0][i] === 'wall' && s.grid[n-1][i] === 'wall' &&
             s.grid[i][0] === 'wall' && s.grid[i][n-1] === 'wall');
@@ -104,10 +104,17 @@ function validateSave(snapshot) {
     check(Array.isArray(s.items) && s.items.length <= 3 + Math.floor(s.currentFloor/3));
     for (const item of s.items) {
         validateEntity(item, 'item');
-        check(validItem(item));
+        check(validItem(item) && (item.chest === undefined || typeof item.chest === "boolean"));
     }
     check(s.grid.flat().filter(c=>c==='monster').length===s.monsters.length &&
         s.grid.flat().filter(c=>c==='item').length===s.items.length);
+
+    // Phase-5 v1 saves have no traps field. Do not regenerate hazards when loading.
+    const traps = s.traps === undefined ? [] : s.traps;
+    check(Array.isArray(traps) && traps.length <= (s.currentFloor >= 3 ? 1 : 0));
+    for (const t of traps) check(point(t) && ['empty','monster'].includes(tile(t)) &&
+        key(t) !== key(s.entrance));
+    check(s.items.filter(i => i.chest).length <= 1);
 
     // 部屋のメタデータと接続を保つ。全非壁マスも独立に連結性を検証する。
     check(Array.isArray(s.rooms) && s.rooms.length === (s.currentFloor >= 6 ? 15 : 8));
@@ -139,7 +146,7 @@ function validateSave(snapshot) {
         }
     }
     check(seen.size === s.grid.flat().filter(c=>c!=='wall').length);
-    return s;
+    return { ...s, traps };
 }
 
 function saveGame() {

@@ -5,7 +5,9 @@ function pickupItem(item) {
     addMessage(item.type === 'heal'
         ? `${item.name}を拾いました。インベントリ [I] から使用できます。`
         : `${item.name}を拾いました。`);
-    gameState.player.inventory.push({ ...item });
+    if (item.chest) addMessage(`宝箱から${item.name}を発見しました！`);
+    const { chest, ...carried } = item;
+    gameState.player.inventory.push(carried);
 }
 
 function equipmentBonus(item) {
@@ -15,7 +17,8 @@ function equipmentBonus(item) {
 function equipmentLabel(item) {
     if (!item) return 'なし';
     const stat = item.type === 'weapon' ? '攻' : '防';
-    return `${item.name}（${stat}+${equipmentBonus(item)}）`;
+    const effect = equipmentEffect(item);
+    return `${item.name}（${stat}+${equipmentBonus(item)}）${effect ? "／" + effect : ""}`;
 }
 
 // インベントリのアイテムを使用・交換

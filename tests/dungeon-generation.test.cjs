@@ -205,7 +205,7 @@ test('Walking onto stairs advances through all ten floors; final crown requires 
         assert.equal(game.state.currentFloor, floor);
         assert.equal(game.state.player.hp, 17);
         previous = verifyFloor(game, previous);
-        const { grid, monsters, items, entrance, stairs } = game.state;
+        const { grid, monsters, items, entrance, stairs, traps } = game.state;
         // Remove regular encounters to isolate real movement/transition logic.
         const boss = monsters.find(m => m.isBoss);
         for (const entity of [...monsters.filter(m => !m.isBoss), ...items]) {
@@ -215,7 +215,7 @@ test('Walking onto stairs advances through all ten floors; final crown requires 
         game.state.items = [];
         if (boss) {
             // Reach and engage the real boss, then defeat it using the real battle functions.
-            const approach = findPath(grid, entrance, boss, new Set([key(stairs)]));
+            const approach = findPath(grid, entrance, boss, new Set([key(stairs), ...traps.map(key)]));
             for (let i = 1; i < approach.length; i++) {
                 game.run(`movePlayer(${approach[i].x - approach[i - 1].x}, ${approach[i].y - approach[i - 1].y})`);
             }
@@ -226,7 +226,7 @@ test('Walking onto stairs advances through all ten floors; final crown requires 
             game.clock.advance(2600);
             assert.equal(game.state.bossDefeated, true);
         }
-        const path = findPath(grid, game.state.player, stairs);
+        const path = findPath(grid, game.state.player, stairs, new Set(traps.map(key)));
         for (let i = 1; i < path.length; i++) {
             const dx = path[i].x - path[i - 1].x;
             const dy = path[i].y - path[i - 1].y;

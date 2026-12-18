@@ -79,7 +79,7 @@ test('Equipment swaps replace bonuses, return old gear and never stack duplicate
     assert.equal(p.defense, 4);
     assert.equal(p.equipment.armor.name, '革の鎧');
     assert.equal(p.attack, 9);
-    assert.equal(game.document.getElementById('equipped-weapon').textContent, '長剣（攻+4）');
+    assert.equal(game.document.getElementById('equipped-weapon').textContent, '長剣（攻+4）／不死系へのダメージ+2');
 
     // Growth belongs to the character, not the equipment; swapping to a weaker weapon
     // after leveling must retain that growth.

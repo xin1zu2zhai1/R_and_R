@@ -313,6 +313,9 @@
             border-radius: 5px;
             max-width: 500px;
             width: 90%;
+            max-height: calc(100vh - 24px);
+            box-sizing: border-box;
+            overflow-y: auto;
             border: 1px solid #555;
         }
         
@@ -561,6 +564,11 @@
         }
         .save-actions .modal-btn { margin: 0; }
         .save-status { text-align: center; min-height: 1.2em; font-size: 0.85rem; color: #ddd; }
+        .trap { color: #ff9a53; font-weight: bold; }
+        #floor-theme { font-size: .85em; color: #d8c6a2; }
+        .battle-tactics { padding: .55rem .75rem; margin: .5rem 0; border: 1px solid #c39958; background: #30251b; border-radius: 4px; font-size: .9rem; line-height: 1.45; }
+        #battle-intent { color: #ffe5a3; font-weight: bold; margin: 0 0 .3rem; }
+        #battle-effects { color: #e9d5ff; margin: 0; }
     </style>
 </head>
 <body>
@@ -575,11 +583,11 @@
             <div class="status-box attack">攻撃: <span id="player-attack">5</span></div>
             <div class="status-box defense">防御: <span id="player-defense">2</span></div>
             <div class="status-box level">Lv: <span id="player-level">1</span>　EXP: <span id="player-xp">0</span>/<span id="player-next-xp">8</span></div>
-            <div class="status-box floor">階層: <span id="current-floor">1</span></div>
+            <div class="status-box floor">階層: <span id="current-floor">1</span> <span id="floor-theme">外縁の廃墟</span></div>
         </div>
         
         <div class="game-info">
-            <div>自分: @　壁: #　敵: S/G/O/K/Z/V/R　物: H/W/A　階段: &gt;　王冠: C</div>
+            <div>自分: @　壁: #　敵: S/G/O/K/Z/V/R　物: H/W/A　宝箱: B　罠: !　階段: &gt;　王冠: C</div>
             <div>?: 未探索　薄い表示: 探索済み　敵の橙枠: 警戒中</div>
         </div>
         
@@ -670,6 +678,10 @@
                 </div>
             </div>
             
+            <div class="battle-tactics" aria-live="polite">
+                <p id="battle-intent"></p>
+                <p id="battle-effects"></p>
+            </div>
             <div class="battle-log" id="battle-log"></div>
             
             <div class="battle-actions">
@@ -692,6 +704,7 @@
     <script src="js/dungeon.js"></script>
     <script src="js/exploration.js"></script>
     <script src="js/inventory.js"></script>
+    <script src="js/tactics.js"></script>
     <script src="js/combat.js"></script>
     <script src="js/save.js"></script>
     <script src="js/main.js"></script>

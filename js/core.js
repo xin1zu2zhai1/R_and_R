@@ -28,6 +28,7 @@ const gameState = {
     player: createPlayer(),
     monsters: [],
     items: [],
+    traps: [],
     currentFloor: 1,
     maxFloor: 10,
     entrance: null, // 現在のフロアの開始位置
@@ -36,6 +37,7 @@ const gameState = {
     isDefending: false,
     mode: 'explore', // explore / inventory / battle / dead / won
     battlePhase: null,
+    combatTactics: null, // 戦闘中のみ。セーブ対象外
     bossDefeated: false
 };
 

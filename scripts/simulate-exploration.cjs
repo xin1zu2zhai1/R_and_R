@@ -17,11 +17,12 @@ if (![runs, limit].every(v => Number.isSafeInteger(v) && v > 0) || !Number.isSaf
 }
 const html = inputPath ? readFileSync(inputPath, 'utf8') : undefined;
 const checkSave = args.includes('--check-save');
+const attackOnly = args.includes('--attack-only');
 const policies = ['rush','standard','thorough'];
 const directions = [[1,0],[-1,0],[0,1],[0,-1]];
 const distance = (a,b) => Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
 
-function knownRoutes(state) {
+function knownRoutes(state, allowTraps = false) {
     const { player, memoryMap } = state;
     const queue = [{x:player.x,y:player.y,d:0,first:null}];
     const seen = new Set([key(player)]);
@@ -33,7 +34,7 @@ function knownRoutes(state) {
         for(const [dx,dy] of directions) {
             const q={x:current.x+dx,y:current.y+dy};
             const knew=memoryMap[q.y]?.[q.x];
-            if(knew==null||knew==='wall'||seen.has(key(q)))continue;
+            if(knew==null||knew==='wall'||(!allowTraps&&knew==='trap')||seen.has(key(q)))continue;
             seen.add(key(q));
             queue.push({...q,d:current.d+1,first:current.first||q});
         }
@@ -41,8 +42,8 @@ function knownRoutes(state) {
     return queue.slice(1);
 }
 
-function navigate(state, policy, picked, killed, knownBoss) {
-    const routes=knownRoutes(state);
+function navigate(state, policy, picked, killed, knownBoss, allowTraps=false) {
+    const routes=knownRoutes(state, allowTraps);
     const memory=state.memoryMap;
     const visible=state.visibilityMap;
     const visibleEnemies=state.monsters.filter(m=>visible[m.y][m.x]);
@@ -90,7 +91,7 @@ function simulate(policy) {
         renderGrid=()=>{}; addMessage=()=>{}; addBattleLog=()=>{}; updatePlayerStats=()=>{};
         showInventory=()=>{ if(gameState.mode==='explore'||gameState.mode==='inventory') gameState.mode='inventory'; };
     `);
-    const api=g.run('({initGame,movePlayer,waitTurn,playerAttack,showInventory,useItem,closeInventory})');
+    const api=g.run('({initGame,movePlayer,waitTurn,playerAttack,playerDefend,showInventory,useItem,closeInventory})');
     const s=g.state;
     let wins=0,deaths=0,capped=0,stalled=0,moves=0,encounters=0,bossFights=0,kills=0,winnerHp=0;
     const reached=Array(10).fill(0);
@@ -131,7 +132,19 @@ function simulate(policy) {
                 let rounds=0;
                 while(s.mode==='battle') {
                     if(++rounds>1000)throw Error('Combat did not terminate');
-                    api.playerAttack();g.clock.advance(3000);
+                    const t=s.combatTactics;
+                    const p=s.player;
+                    let damage=Math.max(1,p.attack-(t?.statuses.curse?2:0)-monster.defense);
+                    if(p.equipment.weapon?.name==='長剣'&&monster.type>=3)damage+=2;
+                    if(t?.riposte)damage+=5;
+                    const armor=p.equipment.armor?.name;
+                    const statusThreat=t?.intent.status&&!(t.intent.status==='paralysis'&&armor==='鉄の鎧')&&
+                        !(t.intent.status==='curse'&&armor==='プレートアーマー');
+                    const incoming=Math.max(1,monster.attack-p.defense)+(t?.intent.bonus||0);
+                    const danger=statusThreat||incoming>=4||t?.intent.drain;
+                    if(!attackOnly&&t&&(t.statuses.paralysis||(t.intent.special&&danger&&damage<monster.hp&&!t.riposte)))api.playerDefend();
+                    else api.playerAttack();
+                    g.clock.advance(3000);
                 }
                 if(s.mode==='explore') {
                     killed++;kills++;
@@ -144,7 +157,7 @@ function simulate(policy) {
             // The stationary boss can be deliberately remembered once it is seen.
             const seenBoss=s.monsters.find(m=>m.isBoss&&s.visibilityMap[m.y][m.x]);
             if(seenBoss)knownBoss={x:seenBoss.x,y:seenBoss.y};
-            const target=navigate(s,policy,picked,killed,knownBoss);
+            const target=navigate(s,policy,picked,killed,knownBoss)||navigate(s,policy,picked,killed,knownBoss,true);
             const floor=s.currentFloor, before=s.player.inventory.length, current={x:s.player.x,y:s.player.y};
             if(!target) {
                 // No known frontier or exit: not a defeat. Track separately.
@@ -173,7 +186,7 @@ function simulate(policy) {
         else capped++;
     }
     if(wins+deaths+stalled+capped!==runs)throw Error('Incorrect run accounting');
-    return {policy, runs, seed, reached, wins, deaths, stalled, capped,
+    return {policy, combatPolicy:attackOnly?"attack-only":"tactical", runs, seed, reached, wins, deaths, stalled, capped,
         clearRate:+(wins/runs*100).toFixed(2), meanMoves:+(moves/runs).toFixed(1),
         meanEncounters:+(encounters/runs).toFixed(1),bossFights,kills,
         avgWinnerHp:wins?+(winnerHp/wins).toFixed(1):null};

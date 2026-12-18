@@ -47,9 +47,10 @@ function rememberTile(x, y) {
     const tile = gameState.grid[y][x];
     if (tile === 'item') {
         const item = gameState.items.find(i => i.x === x && i.y === y);
-        return item ? `item:${item.symbol}` : 'empty';
+        return item ? `item:${item.chest ? "B" : item.symbol}` : 'empty';
     }
     if (tile === 'wall' || tile === 'stairs' || tile === 'crown') return tile;
+    if (gameState.traps.some(t => t.x === x && t.y === y)) return 'trap';
     return 'empty';
 }
 
@@ -123,6 +124,24 @@ function movePlayer(dx, dy) {
     gameState.player.x = newX;
     gameState.player.y = newY;
     gameState.grid[newY][newX] = 'player';
+
+    // Traps are map overlays; enemies can walk over them, but only the player triggers them.
+    const trap = gameState.traps.findIndex(t => t.x === newX && t.y === newY);
+    if (trap >= 0) {
+        gameState.traps.splice(trap, 1);
+        const damage = gameState.currentFloor >= 6 ? 3 : 2;
+        gameState.player.hp = Math.max(0, gameState.player.hp - damage);
+        addMessage(`罠が発動！ HP-${damage}（罠は解除された）`);
+        updatePlayerStats();
+        if (gameState.player.hp === 0) {
+            finishBattle('dead');
+            deathFloorEl.textContent = gameState.currentFloor;
+            deathModal.style.display = 'flex';
+            updateVisibility();
+            renderGrid();
+            return true;
+        }
+    }
 
     // 視界の更新
     updateVisibility();

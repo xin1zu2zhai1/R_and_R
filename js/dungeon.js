@@ -29,6 +29,7 @@ function resetDungeonGrid() {
     gameState.memoryMap = Array.from({ length: n }, () => Array(n).fill(null));
     gameState.rooms = [];
     gameState.roomConnections = [];
+    gameState.traps = [];
 }
 
 // 内周13マスに幅2〜3、間隔1以上の4区画を配置する。
@@ -336,6 +337,36 @@ function placeItems() {
     while (gameState.items.length < itemCount && cells.length) {
         placeItem(sampleItemType(floor));
     }
+    // Guaranteed equipment/healing stays recognisable. One optional item is a chest.
+    const guaranteed = floor <= 2 ? 2 : 1;
+    if (gameState.items.length > guaranteed) gameState.items.at(-1).chest = true;
+}
+
+// One visible, avoidable trap from floor 3. No extra rooms or blocked passageways.
+function placeTrap() {
+    gameState.traps = [];
+    if (gameState.currentFloor < 3) return;
+    const candidates = [];
+    const { player, grid, rooms } = gameState;
+    for (const r of rooms.slice(2)) {
+        for (let y = r.y; y < r.y + r.height; y++) {
+            for (let x = r.x; x < r.x + r.width; x++) {
+                if (grid[y][x] === 'empty' &&
+                    Math.abs(x-player.x)+Math.abs(y-player.y) > 2) candidates.push({x,y});
+            }
+        }
+    }
+    // Temporarily exclude the candidate from the connectivity test, including the exit.
+    while (candidates.length) {
+        const [q] = candidates.splice(Math.floor(Math.random()*candidates.length), 1);
+        grid[q.y][q.x] = 'wall';
+        const avoidable = validatePath();
+        grid[q.y][q.x] = 'empty';
+        if (avoidable) {
+            gameState.traps.push(q);
+            return;
+        }
+    }
 }
 
 // 4方向で全ての非壁マスにつながることを検証する。
@@ -384,6 +415,7 @@ function generateFloor() {
     }
 
     gameState.entrance = start;
+    placeTrap();
     updatePlayerStats(); // 階層表示も即時更新
     updateVisibility(); // 可視性を更新
     renderGrid();

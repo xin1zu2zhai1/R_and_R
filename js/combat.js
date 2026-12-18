@@ -7,6 +7,11 @@ let battleSequence = 0;
 function setBattlePhase(phase) {
     gameState.battlePhase = phase;
     const ready = gameState.mode === 'battle' && phase === 'ready';
+    if (ready) {
+        const tactics = gameState.combatTactics;
+        tactics.intent = planEnemyAction(gameState.currentMonster, tactics.turn + 1);
+    }
+    updateBattleTactics();
     for (const button of [attackBtn, defendBtn, fleeBtn]) {
         button.disabled = !ready;
     }
@@ -20,7 +25,13 @@ function beginBattleAction() {
         !gameState.currentMonster || gameState.currentMonster.hp <= 0 ||
         gameState.player.hp <= 0) return false;
     setBattlePhase('resolving');
-    return true;
+    const effects = resolvePlayerStatuses();
+    if (gameState.player.hp <= 0) {
+        setBattlePhase('defeat-pending');
+        scheduleBattleStep(gameOver, 500);
+        return false;
+    }
+    return effects;
 }
 
 function scheduleBattleStep(callback, delay) {
@@ -38,6 +49,7 @@ function finishBattle(nextMode = 'explore') {
     battleTimer = null;
     battleSequence++;
     gameState.currentMonster = null;
+    gameState.combatTactics = null;
     gameState.isDefending = false;
     gameState.mode = nextMode;
     setBattlePhase(null);
@@ -52,6 +64,7 @@ function initBattle(monster) {
     battleSequence++;
     // マップ上と同じ個体を参照する。逃走しても敵の消耗は保持する。
     gameState.currentMonster = monster;
+    gameState.combatTactics = freshCombatTactics();
     gameState.isDefending = false;
     setBattlePhase('ready');
 
@@ -99,15 +112,20 @@ function addBattleLog(message) {
 
 // プレイヤーの攻撃（命中率の導入）
 function playerAttack() {
-    if (!beginBattleAction()) return;
+    const effects = beginBattleAction();
+    if (!effects) return;
+    if (effects.paralyzed) {
+        addBattleLog('麻痺で攻撃できなかった！');
+        scheduleBattleStep(monsterAttack, 800);
+        return;
+    }
 
-    // 命中判定 (90%の確率で当たる)
-    const hitChance = 0.9;
+    const hitChance = weaponHitChance();
     const isHit = Math.random() < hitChance;
 
     if (isHit) {
         // 命中時の処理
-        const damage = Math.max(1, gameState.player.attack - gameState.currentMonster.defense);
+        const damage = weaponAttackDamage(gameState.currentMonster, effects.cursed);
         gameState.currentMonster.hp = Math.max(0, gameState.currentMonster.hp - damage);
 
         // ヒット音再生
@@ -117,7 +135,8 @@ function playerAttack() {
         addBattleLog(`あなたの攻撃！${gameState.currentMonster.name}に${damage}ダメージ！`);
 
         // モンスターのHPを更新
-        battleMonsterHpEl.textContent = Math.max(0, gameState.currentMonster.hp);
+        updateBattleHealth();
+        updateBattleTactics();
 
         // 攻撃アニメーション
         playMonsterHitAnimation();
@@ -177,51 +196,55 @@ function monsterAttack() {
         !gameState.currentMonster || gameState.currentMonster.hp <= 0 ||
         gameState.player.hp <= 0) return;
 
-    // 攻撃アニメーション
+    const tactics = gameState.combatTactics;
+    const intent = tactics.intent;
+    const monster = gameState.currentMonster;
+    const player = gameState.player;
+    const guarding = gameState.isDefending;
+    gameState.isDefending = false;
+    tactics.turn++;
+
     playMonsterAttackAnimation();
-
-    // 命中判定 (85%の確率で当たる)
-    const hitChance = 0.85;
-    const isHit = Math.random() < hitChance;
-
-    if (isHit) {
-        // 攻撃計算
-        let damage = Math.max(1, gameState.currentMonster.attack - gameState.player.defense);
-
-        // 防御中は半減
-        if (gameState.isDefending) {
-            damage = Math.floor(damage / 2);
-            // 完全防御の場合は1ダメージにするか0にするか、ここでは最低1は通す
-            if (damage < 1) damage = 1;
-            gameState.isDefending = false;
-
-            // 防御成功音（キィン！みたいな音が出せればいいが、今回はHit音で代用）
-            playBattleSound('playHit');
+    if (Math.random() < 0.85) {
+        let damage = Math.max(1, monster.attack - player.defense) + intent.bonus;
+        if (guarding) {
+            damage = Math.max(1, Math.floor(damage / 2));
             addBattleLog('ガード成功！ダメージを軽減した！');
-        } else {
-            playBattleSound('playHit');
         }
+        playBattleSound('playHit');
+        const before = player.hp;
+        player.hp = Math.max(0, player.hp - damage);
+        const taken = before - player.hp;
+        addBattleLog(intent.special
+            ? `${monster.name}の「${intent.name}」！${taken}のダメージ！`
+            : `${monster.name}の攻撃！${taken}のダメージを受けた！`);
 
-        gameState.player.hp = Math.max(0, gameState.player.hp - damage);
-
-        // ログ表示
-        addBattleLog(`${gameState.currentMonster.name}の攻撃！${damage}のダメージを受けた！`);
-
-        // プレイヤーのHPを更新
-        battlePlayerHpEl.textContent = Math.max(0, gameState.player.hp);
-        playerHpEl.textContent = Math.max(0, gameState.player.hp);
-
-        // プレイヤーが倒れたか確認
-        if (gameState.player.hp <= 0) {
+        if (intent.special && guarding && player.hp > 0) {
+            tactics.riposte = true;
+            addBattleLog('特殊攻撃を防いだ！ 次の命中攻撃で反撃ダメージ+5。');
+        } else if (intent.special && player.hp > 0) {
+            inflictStatus(intent.status, intent.duration);
+            if (intent.drain) {
+                const healed = Math.min(intent.drain, taken, monster.maxHp - monster.hp);
+                monster.hp += healed;
+                if (healed > 0) addBattleLog(`${monster.name}が吸血でHPを${healed}回復した！`);
+            }
+        }
+        updateBattleHealth();
+        updateBattleTactics();
+        if (player.hp <= 0) {
             setBattlePhase('defeat-pending');
             scheduleBattleStep(gameOver, 500);
             return;
         }
     } else {
-        // ミス時の処理
         playBattleSound('playMiss');
-        addBattleLog(`${gameState.currentMonster.name}の攻撃をひらりと回避した！`);
-        gameState.isDefending = false; // 回避した場合も防御状態は解除
+        addBattleLog(`${monster.name}の${intent.name}を回避した！`);
+        // Defense also prepares a counter when the telegraphed special misses.
+        if (guarding && intent.special) {
+            tactics.riposte = true;
+            addBattleLog('特殊攻撃に備えた！ 次の命中攻撃で反撃ダメージ+5。');
+        }
     }
     // 敵の攻撃アニメーションが終わるまで次の入力を許可しない。
     scheduleBattleStep(() => setBattlePhase('ready'), 500);
