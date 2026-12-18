@@ -1,63 +1,6 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const { test } = require('node:test');
-const vm = require('node:vm');
-
-const script = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
-    .match(/<script>([\s\S]*?)<\/script>/)[1];
-
-// Run the actual game script with a minimal DOM stub and a reproducible RNG.
-function createGame(seed) {
-    const elements = new Map();
-    const createElement = () => ({
-        style: {},
-        classList: { add() {}, remove() {} },
-        addEventListener() {},
-        appendChild() {}
-    });
-    const document = {
-        getElementById(id) {
-            if (!elements.has(id)) elements.set(id, createElement());
-            return elements.get(id);
-        },
-        createElement,
-        addEventListener() {}
-    };
-    const math = Object.create(Math);
-    math.random = () => {
-        seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-        return seed / 2 ** 32;
-    };
-    const context = vm.createContext({ document, Math: math });
-    vm.runInContext(script, context);
-    return {
-        context,
-        document,
-        state: vm.runInContext('gameState', context),
-        run: code => vm.runInContext(code, context)
-    };
-}
-
-const key = ({ x, y }) => `${x},${y}`;
-
-// Independent four-direction BFS: stricter than the game's eight-direction BFS.
-function findPath(grid, start, end) {
-    const queue = [[start]];
-    const seen = new Set([key(start)]);
-    for (let i = 0; i < queue.length; i++) {
-        const path = queue[i];
-        const current = path.at(-1);
-        if (key(current) === key(end)) return path;
-        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-            const next = { x: current.x + dx, y: current.y + dy };
-            if (!grid[next.y]?.[next.x] || grid[next.y][next.x] === 'wall' || seen.has(key(next))) continue;
-            seen.add(key(next));
-            queue.push([...path, next]);
-        }
-    }
-    return null;
-}
+const { createGame, key, findPath } = require('./game-test-harness.cjs');
 
 function verifyFloor(game, previous) {
     const { state, document } = game;
@@ -96,6 +39,17 @@ function verifyFloor(game, previous) {
         }
     }
     assert(findPath(grid, entrance, stairs), 'Entrance and exit must be connected');
+    const bosses = state.monsters.filter(m => m.symbol === 'R' || m.isBoss);
+    assert.equal(bosses.length, currentFloor === maxFloor ? 1 : 0);
+    assert.equal(state.bossDefeated, false);
+    if (bosses.length) {
+        const boss = bosses[0];
+        assert.equal(boss.symbol, 'R');
+        assert.equal(boss.isBoss, true);
+        assert.equal(Math.abs(boss.x - stairs.x) + Math.abs(boss.y - stairs.y), 1);
+        assert(findPath(grid, entrance, boss, new Set([key(stairs)])),
+            'The boss must be reachable without crossing the sealed crown');
+    }
     assert.equal(Number(document.getElementById('current-floor').textContent), currentFloor);
     return { start: key(entrance), end: key(stairs) };
 }
@@ -159,7 +113,7 @@ test('Forced fallback keeps the selected endpoints and connects all 10 floors', 
     assert.equal(game.run('generateCalls'), 500);
 });
 
-test('Walking onto stairs advances to a new floor; final crown wins', () => {
+test('Walking onto stairs advances through all ten floors; final crown requires boss defeat', () => {
     const game = createGame(987654);
     game.state.player.hp = 17;
     let previous;
@@ -168,11 +122,27 @@ test('Walking onto stairs advances to a new floor; final crown wins', () => {
         assert.equal(game.state.player.hp, 17);
         previous = verifyFloor(game, previous);
         const { grid, monsters, items, entrance, stairs } = game.state;
-        // Remove encounters to isolate the real movement/transition logic.
-        for (const entity of [...monsters, ...items]) grid[entity.y][entity.x] = 'empty';
-        game.state.monsters = [];
+        // Remove regular encounters to isolate real movement/transition logic.
+        const boss = monsters.find(m => m.isBoss);
+        for (const entity of [...monsters.filter(m => !m.isBoss), ...items]) {
+            grid[entity.y][entity.x] = 'empty';
+        }
+        game.state.monsters = boss ? [boss] : [];
         game.state.items = [];
-        const path = findPath(grid, entrance, stairs);
+        if (boss) {
+            // Reach and engage the real boss, then defeat it using the real battle functions.
+            const approach = findPath(grid, entrance, boss, new Set([key(stairs)]));
+            for (let i = 1; i < approach.length; i++) {
+                game.run(`movePlayer(${approach[i].x - approach[i - 1].x}, ${approach[i].y - approach[i - 1].y})`);
+            }
+            assert.equal(game.state.currentMonster, boss);
+            // A high attack stat isolates transition/clear logic from balance testing.
+            game.state.player.attack = 1000;
+            game.run('Math.random = () => 0; playerAttack()');
+            game.clock.advance(2600);
+            assert.equal(game.state.bossDefeated, true);
+        }
+        const path = findPath(grid, game.state.player, stairs);
         for (let i = 1; i < path.length; i++) {
             const dx = path[i].x - path[i - 1].x;
             const dy = path[i].y - path[i - 1].y;

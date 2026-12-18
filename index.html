@@ -350,6 +350,11 @@
         .battle-btn:hover {
             background-color: #3a80d2;
         }
+
+        button.battle-btn:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
         
         .battle-actions {
             display: flex;
@@ -629,6 +634,7 @@
             
             <div class="battle-hint">
                 <p>ショートカット: F=攻撃 | G=防御 | R=逃走</p>
+                <p id="battle-status" aria-live="polite"></p>
             </div>
             
             <div class="battle-result" id="battle-result"></div>
@@ -642,16 +648,19 @@
             
             init: function() {
                 if (!this.audioCtx) {
-                    this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    const AudioContext = window.AudioContext || window.webkitAudioContext;
+                    if (!AudioContext) return false;
+                    this.audioCtx = new AudioContext();
                 }
                 if (this.audioCtx.state === 'suspended') {
-                    this.audioCtx.resume();
+                    this.audioCtx.resume().catch(() => {});
                 }
+                return true;
             },
             
             // 攻撃ヒット音（ザシュッ！）
             playHit: function() {
-                this.init();
+                if (!this.init()) return;
                 const t = this.audioCtx.currentTime;
                 
                 // オシレーター（音源）
@@ -691,7 +700,7 @@
             
             // 攻撃ミス音（ヒュンッ！）
             playMiss: function() {
-                this.init();
+                if (!this.init()) return;
                 const t = this.audioCtx.currentTime;
                 
                 const osc = this.audioCtx.createOscillator();
@@ -738,8 +747,15 @@
             entrance: null, // 現在のフロアの開始位置
             stairs: { x: 0, y: 0 },
             currentMonster: null,
-            isDefending: false
+            isDefending: false,
+            mode: 'explore', // explore / inventory / battle / dead / won
+            battlePhase: null,
+            bossDefeated: false
         };
+
+        // 戦闘進行のタイマーは常に1件。終了・リトライ時に無効化する。
+        let battleTimer = null;
+        let battleSequence = 0;
 
         // モンスターの種類とレベルごとの基本ステータス
         const monsterTypes = [
@@ -905,6 +921,7 @@
         const defendBtn = document.getElementById('defend-btn');
         const fleeBtn = document.getElementById('flee-btn');
         const battleResultEl = document.getElementById('battle-result');
+        const battleStatusEl = document.getElementById('battle-status');
 
         // 移動ボタン
         const moveNWBtn = document.getElementById('move-nw');
@@ -964,6 +981,14 @@
 
         // ゲームの初期化
         function initGame() {
+            finishBattle('explore');
+            inventoryModal.style.display = 'none';
+            deathModal.style.display = 'none';
+            winModal.style.display = 'none';
+            battleResultEl.textContent = '';
+            battleResultEl.style.color = '';
+            gameState.bossDefeated = false;
+
             // プレイヤーの初期化
             gameState.player = {
                 x: 0,
@@ -1221,55 +1246,91 @@
             }
         }
 
+        // モンスターのステータス生成（通常敵とボスで従来の階層補正を共用）
+        function createMonster(typeIndex, x, y, isBoss = false) {
+            const monsterType = monsterTypes[typeIndex];
+            const floorFactor = 1 + (gameState.currentFloor - 1) * 0.2;
+            const hp = Math.floor(monsterType.baseHp * floorFactor);
+            return {
+                x, y, type: typeIndex, name: monsterType.name,
+                hp, maxHp: hp,
+                attack: Math.floor(monsterType.baseAttack * floorFactor),
+                defense: Math.floor(monsterType.baseDefense * floorFactor),
+                symbol: monsterType.symbol,
+                isBoss
+            };
+        }
+
+        // 王冠を通らずに入口から到達できる、王冠の隣の空きマスを探す。
+        // 通常敵・アイテムより先に配置するので候補を他の配置が奪わない。
+        function placeBoss() {
+            const { grid, gridSize, player, stairs } = gameState;
+            const visited = new Set([`${player.x},${player.y}`]);
+            const queue = [{ x: player.x, y: player.y }];
+            const candidates = [];
+            const directions = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
+            for (let i = 0; i < queue.length; i++) {
+                const { x, y } = queue[i];
+                if (grid[y][x] === 'empty' &&
+                    Math.abs(x - stairs.x) + Math.abs(y - stairs.y) === 1) {
+                    candidates.push({ x, y });
+                }
+                for (const [dx, dy] of directions) {
+                    const nx = x + dx;
+                    const ny = y + dy;
+                    const key = `${nx},${ny}`;
+                    if (nx > 0 && ny > 0 && nx < gridSize - 1 && ny < gridSize - 1 &&
+                        !visited.has(key) && grid[ny][nx] === 'empty') {
+                        visited.add(key);
+                        queue.push({ x: nx, y: ny });
+                    }
+                }
+            }
+
+            // 入口から王冠までの4方向経路は通常生成・予備生成とも確保済み。
+            // 王冠の手前には必ず到達可能な空きマスがある。
+            if (candidates.length === 0) {
+                throw new Error('王冠に到達できるボス配置候補がありません。');
+            }
+            const { x, y } = candidates[Math.floor(Math.random() * candidates.length)];
+            const bossType = monsterTypes.findIndex(type => type.symbol === 'R');
+            gameState.monsters.push(createMonster(bossType, x, y, true));
+            grid[y][x] = 'monster';
+        }
+
         // モンスターの配置
         function placeMonsters() {
             gameState.monsters = [];
-            
-            // フロアレベルに応じたモンスター数を決定
+            if (gameState.currentFloor === gameState.maxFloor) {
+                placeBoss();
+            }
+
+            // ボスを含む総数は従来どおりとする。
             const monsterCount = 5 + Math.floor(gameState.currentFloor / 2);
-            
-            for (let i = 0; i < monsterCount; i++) {
+
+            for (let i = gameState.monsters.length; i < monsterCount; i++) {
                 let x, y;
                 let attempts = 0;
-                
-                // 空きマスを探す
+
                 do {
                     x = Math.floor(Math.random() * (gameState.gridSize - 2)) + 1;
                     y = Math.floor(Math.random() * (gameState.gridSize - 2)) + 1;
                     attempts++;
-                    
-                    // 無限ループ防止
                     if (attempts > 100) break;
                 } while (
                     gameState.grid[y][x] !== 'empty' ||
                     (Math.abs(x - gameState.player.x) < 3 && Math.abs(y - gameState.player.y) < 3)
                 );
-                
+
                 if (attempts <= 100) {
-                    // モンスタータイプをランダムに選択
+                    // 通常敵の出現条件・確率は従来のまま。レヴナントは専用配置に限定する。
                     const typeIndex = Math.min(
                         Math.floor(Math.random() * monsterTypes.length),
-                        Math.floor(gameState.currentFloor / 2)
+                        Math.floor(gameState.currentFloor / 2),
+                        monsterTypes.length - 2
                     );
-                    
-                    const monsterType = monsterTypes[typeIndex];
-                    
-                    // フロアレベルに応じて強さを調整
-                    const floorFactor = 1 + (gameState.currentFloor - 1) * 0.2;
-                    
-                    const monster = {
-                        x,
-                        y,
-                        type: typeIndex,
-                        name: monsterType.name,
-                        hp: Math.floor(monsterType.baseHp * floorFactor),
-                        maxHp: Math.floor(monsterType.baseHp * floorFactor),
-                        attack: Math.floor(monsterType.baseAttack * floorFactor),
-                        defense: Math.floor(monsterType.baseDefense * floorFactor),
-                        symbol: monsterType.symbol
-                    };
-                    
-                    gameState.monsters.push(monster);
+                    gameState.monsters.push(createMonster(typeIndex, x, y));
                     gameState.grid[y][x] = 'monster';
                 }
             }
@@ -1427,6 +1488,7 @@
 
         // フロア生成関数の拡張（経路検証を追加）
         function generateFloor() {
+            gameState.bossDefeated = false;
             // 再生成や予備マップでも同じ入口・出口を使用する
             const { start, end } = selectFloorEndpoints();
             let pathExists = false;
@@ -1449,6 +1511,9 @@
             updateVisibility(); // 可視性を更新
             renderGrid();
             addMessage(`フロア ${gameState.currentFloor} に入りました。`);
+            if (gameState.currentFloor === gameState.maxFloor) {
+                addMessage('レヴナントが王冠を守っている。倒して王冠を取り戻そう！');
+            }
         }
 
         // グリッドの描画
@@ -1518,6 +1583,7 @@
 
         // プレイヤーの移動処理
         function movePlayer(dx, dy) {
+            if (gameState.mode !== 'explore' || gameState.player.hp <= 0) return false;
             const newX = gameState.player.x + dx;
             const newY = gameState.player.y + dy;
             
@@ -1551,19 +1617,17 @@
                     break;
                 
                 case 'stairs':
-                    // 階段の場合は次のフロアへ
-                    if (gameState.currentFloor === gameState.maxFloor) {
-                        // 最終フロアの場合はゲームクリア
-                        winGame();
-                        return false;
-                    } else {
+                    if (gameState.currentFloor < gameState.maxFloor) {
                         gameState.currentFloor++;
                         generateFloor();
+                    }
+                    return false;
+
+                case 'crown':
+                    if (!gameState.bossDefeated) {
+                        addMessage('王冠はレヴナントに守られている。先に倒そう！');
                         return false;
                     }
-                
-                case 'crown':
-                    // 王冠の場合はゲームクリア
                     winGame();
                     return false;
             }
@@ -1590,7 +1654,10 @@
 
         // モンスターの移動
         function moveMonsters() {
+            if (gameState.mode !== 'explore') return;
             for (const monster of gameState.monsters) {
+                // 最終ボスは王冠の番人として配置場所を守る。
+                if (monster.isBoss) continue;
                 // 簡単なAI: プレイヤーに近づく
                 const dx = Math.sign(gameState.player.x - monster.x);
                 const dy = Math.sign(gameState.player.y - monster.y);
@@ -1652,6 +1719,7 @@
 
         // インベントリのアイテムを使用
         function useItem(index) {
+            if (gameState.mode !== 'inventory') return;
             const item = gameState.player.inventory[index];
             
             if (!item) return;
@@ -1677,6 +1745,8 @@
 
         // インベントリを表示
         function showInventory() {
+            if (gameState.mode !== 'explore' && gameState.mode !== 'inventory') return;
+            gameState.mode = 'inventory';
             inventoryList.innerHTML = '';
             
             if (gameState.player.inventory.length === 0) {
@@ -1771,13 +1841,67 @@
             }
         }
 
+        // サウンドの再生失敗が戦闘処理を止めないようにする。
+        function playBattleSound(action) {
+            try {
+                SoundManager[action]();
+            } catch (error) {
+                // Web Audioが利用できなくても戦闘は継続する。
+            }
+        }
+
+        function setBattlePhase(phase) {
+            gameState.battlePhase = phase;
+            const ready = gameState.mode === 'battle' && phase === 'ready';
+            for (const button of [attackBtn, defendBtn, fleeBtn]) {
+                button.disabled = !ready;
+            }
+            battleStatusEl.textContent = ready ? '行動を選択してください。'
+                : phase === 'resolving' ? 'ターン処理中…'
+                : phase ? '戦闘終了処理中…' : '';
+        }
+
+        function beginBattleAction() {
+            if (gameState.mode !== 'battle' || gameState.battlePhase !== 'ready' ||
+                !gameState.currentMonster || gameState.currentMonster.hp <= 0 ||
+                gameState.player.hp <= 0) return false;
+            setBattlePhase('resolving');
+            return true;
+        }
+
+        function scheduleBattleStep(callback, delay) {
+            if (battleTimer !== null) clearTimeout(battleTimer);
+            const sequence = battleSequence;
+            battleTimer = setTimeout(() => {
+                if (sequence !== battleSequence || gameState.mode !== 'battle') return;
+                battleTimer = null;
+                callback();
+            }, delay);
+        }
+
+        function finishBattle(nextMode = 'explore') {
+            if (battleTimer !== null) clearTimeout(battleTimer);
+            battleTimer = null;
+            battleSequence++;
+            gameState.currentMonster = null;
+            gameState.isDefending = false;
+            gameState.mode = nextMode;
+            setBattlePhase(null);
+            battleModal.style.display = 'none';
+        }
+
         // 戦闘の初期化
         function initBattle(monster) {
-            gameState.currentMonster = { ...monster };
+            if (gameState.mode !== 'explore' || gameState.player.hp <= 0 ||
+                !gameState.monsters.includes(monster) || monster.hp <= 0) return;
+            gameState.mode = 'battle';
+            battleSequence++;
+            // マップ上と同じ個体を参照する。逃走しても敵の消耗は保持する。
+            gameState.currentMonster = monster;
             gameState.isDefending = false;
-            
-            // サウンドエンジンの初期化（ユーザー操作が必要なためここでも呼ぶ）
-            SoundManager.init();
+            setBattlePhase('ready');
+
+            playBattleSound('init');
             
             // 戦闘UI更新
             battlePlayerHpEl.textContent = gameState.player.hp;
@@ -1799,7 +1923,8 @@
             // 戦闘ログクリア
             battleLogEl.innerHTML = '';
             battleResultEl.textContent = '';
-            
+            battleResultEl.style.color = '';
+
             // ログの初期メッセージ
             addBattleLog(`${monster.name}が現れた！`);
             
@@ -1820,7 +1945,7 @@
 
         // プレイヤーの攻撃（命中率の導入）
         function playerAttack() {
-            if (!gameState.currentMonster) return;
+            if (!beginBattleAction()) return;
             
             // 命中判定 (90%の確率で当たる)
             const hitChance = 0.9;
@@ -1829,10 +1954,10 @@
             if (isHit) {
                 // 命中時の処理
                 const damage = Math.max(1, gameState.player.attack - gameState.currentMonster.defense);
-                gameState.currentMonster.hp -= damage;
+                gameState.currentMonster.hp = Math.max(0, gameState.currentMonster.hp - damage);
                 
                 // ヒット音再生
-                SoundManager.playHit();
+                playBattleSound('playHit');
                 
                 // ログ表示
                 addBattleLog(`あなたの攻撃！${gameState.currentMonster.name}に${damage}ダメージ！`);
@@ -1845,15 +1970,14 @@
                 
                 // モンスターが倒れたか確認
                 if (gameState.currentMonster.hp <= 0) {
-                    setTimeout(() => {
-                        monsterDefeated();
-                    }, 600);
+                    setBattlePhase('victory-pending');
+                    scheduleBattleStep(monsterDefeated, 600);
                     return; // 倒した場合は反撃なし
                 }
             } else {
                 // ミス時の処理
                 // ミス音再生
-                SoundManager.playMiss();
+                playBattleSound('playMiss');
                 
                 // 回避アニメーション
                 playMonsterDodgeAnimation();
@@ -1862,42 +1986,42 @@
             }
             
             // モンスターの反撃（ヒットしてもミスしても反撃は来る）
-            setTimeout(() => {
-                monsterAttack();
-            }, 800);
+            scheduleBattleStep(monsterAttack, 800);
         }
 
         // 防御
         function playerDefend() {
+            if (!beginBattleAction()) return;
             gameState.isDefending = true;
             addBattleLog('防御の構えをとった！(被ダメージ半減)');
             
             // モンスターの攻撃
-            setTimeout(monsterAttack, 500);
+            scheduleBattleStep(monsterAttack, 500);
         }
 
         // 逃げる
         function tryFlee() {
+            if (!beginBattleAction()) return;
             // 逃げる成功確率（70%）
             if (Math.random() < 0.7) {
-                SoundManager.playMiss(); // 逃走時もスウィッシュ音
+                playBattleSound('playMiss'); // 逃走時もスウィッシュ音
                 addBattleLog('うまく逃げ出した！');
                 
-                setTimeout(() => {
-                    battleModal.style.display = 'none';
-                    gameState.currentMonster = null;
-                }, 1000);
+                setBattlePhase('flee');
+                scheduleBattleStep(() => finishBattle(), 1000);
             } else {
                 addBattleLog('逃げられない！');
                 
                 // モンスターの攻撃（逃げ失敗ペナルティ）
-                setTimeout(monsterAttack, 500);
+                scheduleBattleStep(monsterAttack, 500);
             }
         }
 
         // モンスターの攻撃（こちらも命中率を導入）
         function monsterAttack() {
-            if (!gameState.currentMonster) return;
+            if (gameState.mode !== 'battle' || gameState.battlePhase !== 'resolving' ||
+                !gameState.currentMonster || gameState.currentMonster.hp <= 0 ||
+                gameState.player.hp <= 0) return;
             
             // 攻撃アニメーション
             playMonsterAttackAnimation();
@@ -1918,13 +2042,13 @@
                     gameState.isDefending = false;
                     
                     // 防御成功音（キィン！みたいな音が出せればいいが、今回はHit音で代用）
-                    SoundManager.playHit();
+                    playBattleSound('playHit');
                     addBattleLog('ガード成功！ダメージを軽減した！');
                 } else {
-                    SoundManager.playHit();
+                    playBattleSound('playHit');
                 }
                 
-                gameState.player.hp -= damage;
+                gameState.player.hp = Math.max(0, gameState.player.hp - damage);
                 
                 // ログ表示
                 addBattleLog(`${gameState.currentMonster.name}の攻撃！${damage}のダメージを受けた！`);
@@ -1935,22 +2059,27 @@
                 
                 // プレイヤーが倒れたか確認
                 if (gameState.player.hp <= 0) {
-                    setTimeout(() => {
-                        gameOver();
-                    }, 500);
+                    setBattlePhase('defeat-pending');
+                    scheduleBattleStep(gameOver, 500);
+                    return;
                 }
             } else {
                 // ミス時の処理
-                SoundManager.playMiss();
+                playBattleSound('playMiss');
                 addBattleLog(`${gameState.currentMonster.name}の攻撃をひらりと回避した！`);
                 gameState.isDefending = false; // 回避した場合も防御状態は解除
             }
+            // 敵の攻撃アニメーションが終わるまで次の入力を許可しない。
+            scheduleBattleStep(() => setBattlePhase('ready'), 500);
         }
 
         // モンスターを倒した
         function monsterDefeated() {
             const monster = gameState.currentMonster;
-            
+            if (gameState.mode !== 'battle' || gameState.battlePhase !== 'victory-pending' ||
+                !monster || monster.hp > 0 || !gameState.monsters.includes(monster)) return;
+            setBattlePhase('victory'); // 報酬処理は一度だけ
+
             // 撃破アニメーション
             playMonsterDefeatAnimation();
             
@@ -1982,27 +2111,21 @@
             battleResultEl.textContent = 'YOU WIN!';
             
             // モンスターをマップから削除
-            const foundMonster = gameState.monsters.find(
-                m => m.x === monster.x && m.y === monster.y
-            );
-            
-            if (foundMonster) {
-                gameState.grid[foundMonster.y][foundMonster.x] = 'empty';
-                gameState.monsters = gameState.monsters.filter(
-                    m => m.x !== monster.x || m.y !== monster.y
-                );
+            gameState.grid[monster.y][monster.x] = 'empty';
+            gameState.monsters = gameState.monsters.filter(m => m !== monster);
+            if (monster.isBoss && gameState.currentFloor === gameState.maxFloor) {
+                gameState.bossDefeated = true;
+                addBattleLog('王冠の封印が解けた！');
             }
             
             // グリッドを再描画
             renderGrid();
             
             // 戦闘終了（アニメーションの後に）
-            setTimeout(() => {
-                battleModal.style.display = 'none';
-                gameState.currentMonster = null;
-                
-                // メッセージログにも追加
+            scheduleBattleStep(() => {
+                finishBattle();
                 addMessage(`${monster.name}を倒しました！`);
+                if (monster.isBoss) addMessage('王冠を取り戻せるようになった！');
             }, 2000);
         }
 
@@ -2037,12 +2160,15 @@
 
         // ゲームオーバー
         function gameOver() {
+            if (gameState.mode !== 'battle' || gameState.battlePhase !== 'defeat-pending' ||
+                gameState.player.hp > 0) return;
+            setBattlePhase('defeat');
             battleResultEl.textContent = 'YOU DIED...';
             battleResultEl.style.color = "#e25a4a";
             
             // 少し待ってからゲームオーバーモーダルを表示
-            setTimeout(() => {
-                battleModal.style.display = 'none';
+            scheduleBattleStep(() => {
+                finishBattle('dead');
                 deathFloorEl.textContent = gameState.currentFloor;
                 deathModal.style.display = 'flex';
             }, 2000);
@@ -2050,6 +2176,9 @@
 
         // ゲームクリア
         function winGame() {
+            if (gameState.mode !== 'explore' || gameState.player.hp <= 0 ||
+                gameState.currentFloor !== gameState.maxFloor || !gameState.bossDefeated) return;
+            gameState.mode = 'won';
             winFloorEl.textContent = gameState.currentFloor;
             winModal.style.display = 'flex';
         }
@@ -2059,12 +2188,14 @@
         moveNBtn.addEventListener('click', () => movePlayer(0, -1));
         moveNEBtn.addEventListener('click', () => movePlayer(1, -1));
         moveWBtn.addEventListener('click', () => movePlayer(-1, 0));
-        moveWaitBtn.addEventListener('click', () => {
+        function waitTurn() {
+            if (gameState.mode !== 'explore' || gameState.player.hp <= 0) return;
             addMessage('その場で待機...');
             moveMonsters();
-            updateVisibility(); // 可視性更新を追加
+            updateVisibility();
             renderGrid();
-        });
+        }
+        moveWaitBtn.addEventListener('click', waitTurn);
         moveEBtn.addEventListener('click', () => movePlayer(1, 0));
         moveSWBtn.addEventListener('click', () => movePlayer(-1, 1));
         moveSBtn.addEventListener('click', () => movePlayer(0, 1));
@@ -2072,9 +2203,12 @@
 
         // インベントリボタン
         inventoryBtn.addEventListener('click', showInventory);
-        closeInventoryBtn.addEventListener('click', () => {
+        function closeInventory() {
+            if (gameState.mode !== 'inventory') return;
             inventoryModal.style.display = 'none';
-        });
+            gameState.mode = 'explore';
+        }
+        closeInventoryBtn.addEventListener('click', closeInventory);
 
         // 戦闘ボタン
         attackBtn.addEventListener('click', playerAttack);
@@ -2083,23 +2217,22 @@
 
         // リスタートボタン
         restartBtn.addEventListener('click', () => {
-            deathModal.style.display = 'none';
-            initGame();
+            if (gameState.mode === 'dead') initGame();
         });
 
         // 勝利リスタートボタン
         winRestartBtn.addEventListener('click', () => {
-            winModal.style.display = 'none';
-            initGame();
+            if (gameState.mode === 'won') initGame();
         });
 
         // キーボード操作の拡張
         document.addEventListener('keydown', (e) => {
-            // 戦闘モーダルが表示されているか確認
-            const isBattleActive = battleModal.style.display === 'flex';
-            
-            if (isBattleActive) {
-                // 戦闘中のキー操作
+            if (gameState.mode === 'battle') {
+                // キー長押しによる自動リピートも行動として受け付けない。
+                if (['f', 'g', 'r'].includes(e.key.toLowerCase())) {
+                    e.preventDefault();
+                    if (e.repeat) return;
+                }
                 switch (e.key) {
                     case 'f':
                     case 'F':
@@ -2116,7 +2249,15 @@
                 }
                 return; // 戦闘中は移動キーを無効化
             }
-            
+            if (gameState.mode === 'inventory') {
+                if (e.key === 'Escape' || (!e.repeat && e.key.toLowerCase() === 'i')) {
+                    e.preventDefault();
+                    closeInventory();
+                }
+                return;
+            }
+            if (gameState.mode !== 'explore') return;
+
             // 通常の移動操作
             switch (e.key) {
                 case 'ArrowUp':
@@ -2148,16 +2289,12 @@
                     movePlayer(1, 1);
                     break;
                 case 'x':
-                    // その場で待機
-                    addMessage('その場で待機...');
-                    moveMonsters();
-                    updateVisibility();
-                    renderGrid();
+                    waitTurn();
                     break;
                 case 'i':
                 case 'I':
                     // インベントリ表示
-                    showInventory();
+                    if (!e.repeat) showInventory();
                     break;
             }
         });
