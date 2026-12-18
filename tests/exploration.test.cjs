@@ -209,3 +209,37 @@ test('Real navigation through ten floors with active AI maintains entity/grid in
     assert(battles > 1);
     console.log(`Active AI navigation: ${battles} battles, ten floors cleared`);
 });
+
+test('Species have distinct line-of-sight ranges, movement probabilities and memory durations', () => {
+    const game = fixture(3,3);
+    const vampire = game.run('createMonster(5,8,3)');
+    const zombie = game.run('createMonster(4,7,3)');
+    game.state.monsters = [vampire,zombie];
+    game.state.grid[3][8]='monster';
+    game.state.grid[3][7]='monster';
+    assert.equal(game.run('monsterSeesPlayer(gameState.monsters[0])'),true);
+    assert.equal(game.run('monsterSeesPlayer(gameState.monsters[1])'),false);
+    game.state.grid[3][5]='wall';
+    assert.equal(game.run('monsterSeesPlayer(gameState.monsters[0])'),false);
+    game.state.grid[3][5]='empty';
+    game.state.grid[3][8]='empty';
+    game.state.grid[3][7]='empty';
+    const orc=game.run('createMonster(2,6,3)');
+    game.state.monsters=[orc,zombie];
+    zombie.x=3; zombie.y=6;
+    game.state.grid[3][6]='monster';
+    game.state.grid[6][3]='monster';
+    game.run('Math.random=()=>0.7; moveMonsters()');
+    assert.equal(key(orc),'5,3');
+    assert.equal(key(zombie),'3,6');
+    assert.equal(orc.searchTurns,4);
+    assert.equal(zombie.searchTurns,5);
+});
+
+test('All eight movement buttons dispatch the original directions after script splitting', () => {
+    const game=fixture();
+    game.run('const calledMoves=[]; movePlayer=(dx,dy)=>calledMoves.push([dx,dy])');
+    for(const direction of ['nw','n','ne','w','e','sw','s','se'])game.click('move-'+direction);
+    assert.deepEqual(JSON.parse(game.run('JSON.stringify(calledMoves)')),
+        [[-1,-1],[0,-1],[1,-1],[-1,0],[1,0],[-1,1],[0,1],[1,1]]);
+});

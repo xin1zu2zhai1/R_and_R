@@ -6,7 +6,10 @@ const defaultHtml = readFileSync(join(__dirname, '..', 'index.html'), 'utf8');
 
 // Run the actual game script with a minimal DOM, deterministic RNG and fake clock.
 function createGame(seed, html = defaultHtml) {
-    const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+    // Execute the same ordered scripts referenced by the HTML. Older standalone
+    // HTML files remain supported for the historical balance comparisons.
+    const scripts = [...html.matchAll(/<script(?:\s+src="([^"]+)")?>([\s\S]*?)<\/script>/g)];
+    if (!scripts.length) throw Error('No game scripts in HTML');
     const elements = new Map();
     const createElement = () => {
         const handlers = new Map();
@@ -59,8 +62,14 @@ function createGame(seed, html = defaultHtml) {
         },
         pending() { return timers.size; }
     };
+    const stored = new Map();
+    const storage = {
+        getItem(key) { return stored.get(key) ?? null; },
+        setItem(key, value) { stored.set(key, String(value)); },
+        removeItem(key) { stored.delete(key); }
+    };
     const context = vm.createContext({
-        document, Math: math, window: {}, // Sound must not block combat without Web Audio.
+        document, Math: math, window: { localStorage: storage, confirm: () => true }, // No Web Audio in the test DOM.
         setTimeout(callback, delay) {
             const id = ++timerId;
             timers.set(id, { at: now + delay, callback });
@@ -68,9 +77,12 @@ function createGame(seed, html = defaultHtml) {
         },
         clearTimeout(id) { timers.delete(id); }
     });
-    vm.runInContext(script, context);
+    for (const [, src, inline] of scripts) {
+        vm.runInContext(src ? readFileSync(join(__dirname, '..', src), 'utf8') : inline,
+            context, { filename: src || 'index.html' });
+    }
     return {
-        context, document, clock,
+        context, document, clock, storage,
         resetRandom(nextSeed) { seed = nextSeed >>> 0; },
         state: vm.runInContext('gameState', context),
         run: code => vm.runInContext(code, context),

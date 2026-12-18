@@ -1,0 +1,24 @@
+name: Game regression tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check JavaScript
+        run: for file in js/*.js; do node --check "$file"; done
+      - name: Run game tests
+        run: node --test tests/*.test.cjs
+      - name: Smoke test exploration simulation
+        run: node scripts/simulate-exploration.cjs --runs=2 --seed=20271218 --strict --check-save
